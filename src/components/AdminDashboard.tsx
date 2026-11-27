@@ -1994,18 +1994,20 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                         <span className="text-xs font-mono font-bold text-amber-600 dark:text-amber-400 truncate">
                           {att.employeeId}
                         </span>
-                        {hasWon ? (
-                          <span className="text-[10px] font-semibold text-amber-700 dark:text-amber-300 shrink-0">
-                            {t('ได้รางวัลแล้ว', 'Won')}
-                          </span>
-                        ) : isBlocked ? (
-                          <span className="text-[10px] font-semibold text-rose-600 dark:text-rose-400 shrink-0">
-                            {t('ถูกบล็อค', 'Blocked')}
-                          </span>
-                        ) : (
-                          <span className="text-[10px] font-semibold text-emerald-600 dark:text-emerald-400 shrink-0">
-                            {t('พร้อมลุ้น', 'Eligible')}
-                          </span>
+                        {isFairChanceUnlocked && (
+                          hasWon ? (
+                            <span className="text-[10px] font-semibold text-amber-700 dark:text-amber-300 shrink-0">
+                              {t('ได้รางวัลแล้ว', 'Won')}
+                            </span>
+                          ) : isBlocked ? (
+                            <span className="text-[10px] font-semibold text-rose-600 dark:text-rose-400 shrink-0">
+                              {t('ถูกบล็อค', 'Blocked')}
+                            </span>
+                          ) : (
+                            <span className="text-[10px] font-semibold text-emerald-600 dark:text-emerald-400 shrink-0">
+                              {t('พร้อมลุ้น', 'Eligible')}
+                            </span>
+                          )
                         )}
                       </div>
                       <div className="text-sm font-bold text-zinc-900 dark:text-zinc-100 truncate">
@@ -2040,7 +2042,9 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                     <th className="py-3 px-4">{t('แผนก', 'Department')}</th>
                     <th className="py-3 px-4">{t('หมายเลขโต๊ะ', 'Table')}</th>
                     <th className="py-3 px-4">{t('เวลาลงทะเบียน', 'Checked In At')}</th>
-                    <th className="py-3 px-4">{t('สิทธิ์ Lucky Draw', 'Draw Status')}</th>
+                    {isFairChanceUnlocked && (
+                      <th className="py-3 px-4">{t('สิทธิ์ Lucky Draw', 'Draw Status')}</th>
+                    )}
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-zinc-200 dark:divide-zinc-800/80 text-zinc-700 dark:text-zinc-300">
@@ -2095,30 +2099,32 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                               minute: '2-digit',
                             })}
                           </td>
-                          <td className="py-2.5 px-4">
-                            {hasWon ? (
-                              <span className="inline-flex items-center gap-1 text-[11px] font-semibold text-amber-700 dark:text-amber-300">
-                                <Trophy className="w-3.5 h-3.5" />
-                                <span>{t('ได้รางวัลแล้ว', 'Won')}</span>
-                              </span>
-                            ) : isBlocked ? (
-                              <span className="inline-flex items-center gap-1 text-[11px] font-semibold text-rose-600 dark:text-rose-400">
-                                <ShieldAlert className="w-3.5 h-3.5" />
-                                <span>{t('ถูกบล็อค', 'Blocked')}</span>
-                              </span>
-                            ) : (
-                              <span className="inline-flex items-center gap-1 text-[11px] font-semibold text-emerald-600 dark:text-emerald-400">
-                                <CheckCircle2 className="w-3.5 h-3.5" />
-                                <span>{t('พร้อมลุ้นรางวัล', 'Eligible')}</span>
-                              </span>
-                            )}
-                          </td>
+                          {isFairChanceUnlocked && (
+                            <td className="py-2.5 px-4">
+                              {hasWon ? (
+                                <span className="inline-flex items-center gap-1 text-[11px] font-semibold text-amber-700 dark:text-amber-300">
+                                  <Trophy className="w-3.5 h-3.5" />
+                                  <span>{t('ได้รางวัลแล้ว', 'Won')}</span>
+                                </span>
+                              ) : isBlocked ? (
+                                <span className="inline-flex items-center gap-1 text-[11px] font-semibold text-rose-600 dark:text-rose-400">
+                                  <ShieldAlert className="w-3.5 h-3.5" />
+                                  <span>{t('ถูกบล็อค', 'Blocked')}</span>
+                                </span>
+                              ) : (
+                                <span className="inline-flex items-center gap-1 text-[11px] font-semibold text-emerald-600 dark:text-emerald-400">
+                                  <CheckCircle2 className="w-3.5 h-3.5" />
+                                  <span>{t('พร้อมลุ้นรางวัล', 'Eligible')}</span>
+                                </span>
+                              )}
+                            </td>
+                          )}
                         </tr>
                       );
                     })
                   ) : (
                     <tr>
-                      <td colSpan={8} className="py-12 text-center text-zinc-500">
+                      <td colSpan={isFairChanceUnlocked ? 8 : 7} className="py-12 text-center text-zinc-500">
                         {registrations.length === 0
                           ? t('ยังไม่มีพนักงานลงทะเบียนเข้างานในขณะนี้', 'No guests have checked in yet.')
                           : t('ไม่พบรายชื่อที่ตรงกับคำค้นหา', 'No attendees match your search.')}
