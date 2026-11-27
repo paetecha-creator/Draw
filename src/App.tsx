@@ -497,20 +497,24 @@ export default function App() {
 
   const handleClearRegistrations = async () => {
     setRegistrations([]);
-    setLuckyWinners([]);
-    setPrizes((prev) => prev.map((p) => ({ ...p, remaining: p.quantity })));
-    setConfig((prev) => ({
-      ...prev,
-      claimCountdownEndAt: '',
-      claimCountdownWinnerId: '',
-      claimCountdownPrizeId: '',
-    }));
     try {
-      await FirestoreService.clearRegistrations(prizes);
+      await FirestoreService.clearRegistrations();
     } catch (err) {
       console.warn('Clear registrations sync warning:', err);
     }
     setMyRegistration(null);
+  };
+
+  const handleImportRegistrations = async (
+    items: AttendeeRegistration[],
+    mode: 'merge' | 'replace' = 'merge'
+  ): Promise<number> => {
+    const finalList = await FirestoreService.importRegistrations(items, mode);
+    setRegistrations(finalList);
+    if (mode === 'replace') {
+      setMyRegistration(null);
+    }
+    return items.length;
   };
 
   const handleStartNewParty = async (
@@ -781,6 +785,7 @@ export default function App() {
                     onForfeitAndBlockWinner={handleForfeitAndBlockWinner}
                     onResetAllLuckyDraws={handleResetAllLuckyDraws}
                     onClearRegistrations={handleClearRegistrations}
+                    onImportRegistrations={handleImportRegistrations}
                     onStartNewParty={handleStartNewParty}
                     onLogout={handleAdminLogout}
                     onOpenVipView={() => setCurrentView('vip')}

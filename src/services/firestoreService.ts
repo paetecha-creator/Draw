@@ -1269,29 +1269,13 @@ export const FirestoreService = {
     }
   },
 
-  async clearRegistrations(prizes: Prize[]): Promise<void> {
+  async clearRegistrations(): Promise<void> {
     writeCache(CACHE_KEYS.REGISTRATIONS, []);
-    writeCache(CACHE_KEYS.LUCKY_WINNERS, []);
-    writeCache(
-      CACHE_KEYS.PRIZES,
-      prizes.map((p) => ({ ...p, remaining: p.quantity }))
-    );
     this.clearMyRegistrationId();
-    emitLocalSync('all');
+    emitLocalSync('registrations');
 
     try {
       await commitBatchedDeletes(COLLECTIONS.REGISTRATIONS);
-      await commitBatchedDeletes(COLLECTIONS.LUCKY_WINNERS);
-
-      const ops = prizes.map((p, idx) => {
-        const docId = toSafeDocId('', p.id);
-        return (batch: WriteBatch) =>
-          batch.set(
-            doc(db, COLLECTIONS.PRIZES, docId),
-            sanitizePrizePayload({ ...p, id: docId, remaining: p.quantity }, idx)
-          );
-      });
-      await commitChunked(ops, 350);
     } catch (error) {
       if (isOfflineOrNetworkError(error)) {
         console.warn('Clear registrations cached locally (Firestore offline).');
@@ -1302,6 +1286,90 @@ export const FirestoreService = {
       }
       console.warn('clearRegistrations warning:', error);
     }
+  },
+
+  async importRegistrations(
+    items: AttendeeRegistration[],
+    mode: 'merge' | 'replace' = 'merge'
+  ): Promise<AttendeeRegistration[]> {
+    const incomingByDocId = new Map<string, AttendeeRegistration>();
+    items.forEach((item) => {
+      const cleanEmpId = item.employeeId.trim();
+      if (!cleanEmpId) return;
+      const docId = toSafeDocId('REG_', cleanEmpId.toUpperCase());
+      const sanitized = sanitizeRegistrationPayload(item, docId);
+      incomingByDocId.set(docId, {
+        id: String(sanitized.id),
+        employeeId: String(sanitized.employeeId),
+        fullName: String(sanitized.fullName),
+        nickname: String(sanitized.nickname || ''),
+        department: String(sanitized.department),
+        tableNumber: String(sanitized.tableNumber),
+        phone: String(sanitized.phone),
+        selfieUrl: String(sanitized.selfieUrl),
+        registeredAt: String(sanitized.registeredAt),
+        dietaryOrNote: String(sanitized.dietaryOrNote || ''),
+        groupRole: String(sanitized.groupRole || 'พนักงานทั่วไป'),
+        isBlockedFromDraw: Boolean(sanitized.isBlockedFromDraw),
+      });
+    });
+
+    const cachedExisting = this.getCachedRegistrations();
+    const mergedMap = new Map<string, AttendeeRegistration>();
+
+    if (mode === 'merge') {
+      cachedExisting.forEach((existing) => {
+        const docId = toSafeDocId('REG_', existing.employeeId.trim().toUpperCase());
+        mergedMap.set(docId, existing);
+      });
+    }
+
+    incomingByDocId.forEach((val, key) => {
+      mergedMap.set(key, val);
+    });
+
+    const finalList = Array.from(mergedMap.values()).sort((a, b) =>
+      b.registeredAt.localeCompare(a.registeredAt)
+    );
+
+    writeCache(CACHE_KEYS.REGISTRATIONS, finalList);
+    if (mode === 'replace') {
+      this.clearMyRegistrationId();
+    }
+    emitLocalSync('registrations');
+
+    try {
+      const ops: Array<(batch: WriteBatch) => void> = [];
+
+      if (mode === 'replace') {
+        const existingSnap = await getDocs(collection(db, COLLECTIONS.REGISTRATIONS));
+        existingSnap.docs.forEach((d) => {
+          if (!incomingByDocId.has(d.id)) {
+            ops.push((batch) => batch.delete(d.ref));
+          }
+        });
+      }
+
+      incomingByDocId.forEach((reg, docId) => {
+        const payload = sanitizeRegistrationPayload(reg, docId);
+        ops.push((batch) =>
+          batch.set(doc(db, COLLECTIONS.REGISTRATIONS, docId), payload)
+        );
+      });
+
+      await commitChunked(ops, 350);
+    } catch (error) {
+      if (isOfflineOrNetworkError(error)) {
+        console.warn('Imported registrations cached locally (Firestore offline).');
+        return finalList;
+      }
+      if (isPermissionError(error)) {
+        handleFirestoreError(error, OperationType.WRITE, COLLECTIONS.REGISTRATIONS);
+      }
+      console.warn('importRegistrations warning:', error);
+    }
+
+    return finalList;
   },
 
   async startNewParty(

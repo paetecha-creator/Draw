@@ -43,6 +43,7 @@ import {
   RotateCw,
   Ban,
   QrCode,
+  Database,
 } from 'lucide-react';
 import {
   AttendeeRegistration,
@@ -55,7 +56,9 @@ import {
   downloadSampleExcelTemplate,
   exportAttendeesToExcel,
   exportLuckyDrawReportToExcel,
+  exportRegistrationsBackupJson,
   parseEmployeeExcel,
+  parseRegistrationsBackupFile,
 } from '../utils/excel';
 import { soundFX } from '../utils/audio';
 import { PrizeManagerModal } from './PrizeManagerModal';
@@ -78,6 +81,7 @@ interface AdminDashboardProps {
   onForfeitAndBlockWinner?: (record: LuckyDrawRecord) => Promise<void> | void;
   onResetAllLuckyDraws: () => void;
   onClearRegistrations?: () => void;
+  onImportRegistrations?: (items: AttendeeRegistration[], mode: 'merge' | 'replace') => Promise<number> | void;
   onStartNewParty?: (newConfig?: Partial<PartyConfig>, options?: { clearRoster?: boolean; clearPrizes?: boolean }) => void;
   onLogout: () => void;
   onOpenVipView?: () => void;
@@ -100,6 +104,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
   onForfeitAndBlockWinner,
   onResetAllLuckyDraws,
   onClearRegistrations,
+  onImportRegistrations,
   onStartNewParty,
   onLogout,
   onOpenVipView,
@@ -177,6 +182,10 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
   };
   const [excelImportLoading, setExcelImportLoading] = useState(false);
   const [excelImportMessage, setExcelImportMessage] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
+  const regBackupInputRef = useRef<HTMLInputElement>(null);
+  const [regImportMode, setRegImportMode] = useState<'merge' | 'replace'>('merge');
+  const [regImportLoading, setRegImportLoading] = useState(false);
+  const [regBackupNotice, setRegBackupNotice] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
   const [copyLinkNotice, setCopyLinkNotice] = useState(false);
   const [brokenImages, setBrokenImages] = useState<Record<string, boolean>>({});
 
@@ -264,25 +273,139 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
     soundFX.playClick();
     showConfirmDialog({
       variant: 'danger',
-      title: t('ยืนยันการล้างข้อมูลลงทะเบียน', 'Clear All Registrations?'),
+      title: t('ยืนยันการล้างข้อมูลผู้ลงทะเบียน', 'Clear Registration Data?'),
       message: t(
-        'คุณแน่ใจหรือไม่ว่าต้องการล้างข้อมูลผู้ลงทะเบียนและประวัติการสุ่มรางวัลทั้งหมดสำหรับงานนี้?\n(รายชื่อพนักงานใน Excel และของรางวัลจะยังคงอยู่)',
-        'Are you sure you want to clear all check-ins and Lucky Draw history for this event?\n(Employee Excel roster and prizes will be preserved)'
+        'คุณแน่ใจหรือไม่ว่าต้องการล้างข้อมูลผู้ลงทะเบียนทั้งหมดสำหรับงานนี้?\n(ประวัติการสุ่มรางวัล รายชื่อพนักงานใน Excel และของรางวัลจะยังคงอยู่ตามเดิม)',
+        'Are you sure you want to clear all registration check-ins for this event?\n(Lucky Draw history, Excel roster, and prizes will remain intact)'
       ),
-      confirmText: t('ล้างข้อมูลลงทะเบียน', 'Clear Registrations'),
+      confirmText: t('ล้างข้อมูลผู้ลงทะเบียน', 'Clear Registrations'),
       onConfirm: () => {
         if (onClearRegistrations) {
           onClearRegistrations();
         }
         setSettingsSavedNotice(
           t(
-            'ล้างข้อมูลผู้ลงทะเบียนและประวัติ Lucky Draw เรียบร้อยแล้ว',
-            'Registrations and Lucky Draw history have been cleared.'
+            'ล้างข้อมูลผู้ลงทะเบียนเรียบร้อยแล้ว (ประวัติการสุ่มรางวัลยังคงอยู่)',
+            'Registration data cleared (Lucky Draw history preserved).'
           )
         );
         setTimeout(() => setSettingsSavedNotice(null), 4000);
       },
     });
+  };
+
+  const handleConfirmResetLuckyDraws = () => {
+    soundFX.playClick();
+    showConfirmDialog({
+      variant: 'danger',
+      title: t('ยืนยันการล้างประวัติการสุ่มรางวัลทั้งหมด', 'Clear All Lucky Draw History?'),
+      message: t(
+        'คุณแน่ใจหรือไม่ว่าต้องการล้างประวัติการสุ่มรางวัลทั้งหมด และคืนจำนวนของรางวัลกลับเป็นค่าเริ่มต้น?\n(ข้อมูลผู้ลงทะเบียนและรายชื่อพนักงานใน Excel จะยังคงอยู่ตามเดิม)',
+        'Are you sure you want to clear all Lucky Draw history and restore prize quantities?\n(Check-in registrations and Excel roster will remain intact)'
+      ),
+      confirmText: t('ล้างประวัติการสุ่มรางวัลทั้งหมด', 'Clear Lucky Draw History'),
+      onConfirm: () => {
+        onResetAllLuckyDraws();
+        setSettingsSavedNotice(
+          t(
+            'ล้างประวัติการสุ่มรางวัลทั้งหมดและคืนจำนวนของรางวัลเรียบร้อยแล้ว (ข้อมูลผู้ลงทะเบียนยังคงอยู่)',
+            'All Lucky Draw history cleared and prize stock restored (registrations preserved).'
+          )
+        );
+        setTimeout(() => setSettingsSavedNotice(null), 4000);
+      },
+    });
+  };
+
+  const handleBackupRegistrations = () => {
+    soundFX.playClick();
+    if (registrations.length === 0) {
+      showAlertDialog({
+        variant: 'info',
+        title: t('ยังไม่มีข้อมูลประวัติการลงทะเบียน', 'No Registration History Yet'),
+        message: t(
+          'ยังไม่มีรายชื่อผู้ลงทะเบียนเข้างานในระบบสำหรับสำรองข้อมูล',
+          'There are currently no check-in registrations to back up.'
+        ),
+      });
+      return;
+    }
+    exportRegistrationsBackupJson(registrations, config.eventName);
+    setRegBackupNotice({
+      type: 'success',
+      text: t(
+        `ดาวน์โหลดไฟล์สำรองประวัติการลงทะเบียนเรียบร้อยแล้ว (${registrations.length} รายการ รวมรูปภาพและเลขโต๊ะ)`,
+        `Backup downloaded successfully (${registrations.length} records including photos and table numbers).`
+      ),
+    });
+    setTimeout(() => setRegBackupNotice(null), 5000);
+  };
+
+  const handleRegistrationBackupFileChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    e.target.value = '';
+
+    setRegBackupNotice(null);
+    setRegImportLoading(true);
+    try {
+      const parsedItems = await parseRegistrationsBackupFile(file);
+      const modeLabelTh =
+        regImportMode === 'replace'
+          ? 'แทนที่ข้อมูลผู้ลงทะเบียนเดิมทั้งหมด'
+          : 'ผสาน/อัปเดตเพิ่มจากข้อมูลผู้ลงทะเบียนเดิม';
+      const modeLabelEn =
+        regImportMode === 'replace'
+          ? 'Replace all existing registration records'
+          : 'Merge & update with existing registrations';
+
+      showConfirmDialog({
+        variant: regImportMode === 'replace' ? 'danger' : 'info',
+        title: t('ยืนยันการนำเข้าประวัติการลงทะเบียน', 'Confirm Registration Import'),
+        message: t(
+          `พบข้อมูลผู้ลงทะเบียนทั้งหมด ${parsedItems.length} รายการ จากไฟล์ "${file.name}"\nรูปแบบการนำเข้า: ${modeLabelTh}\n(ไม่กระทบประวัติการสุ่มรางวัลและรายชื่อ Excel)`,
+          `Found ${parsedItems.length} registration records in "${file.name}".\nImport mode: ${modeLabelEn}\n(Lucky Draw history and Excel roster will not be affected)`
+        ),
+        confirmText: t(`นำเข้า ${parsedItems.length} รายการ`, `Import ${parsedItems.length} Records`),
+        onConfirm: async () => {
+          setRegImportLoading(true);
+          try {
+            if (onImportRegistrations) {
+              await onImportRegistrations(parsedItems, regImportMode);
+            }
+            soundFX.playCelebrationChime();
+            setRegBackupNotice({
+              type: 'success',
+              text: t(
+                `นำเข้าประวัติการลงทะเบียนสำเร็จ ${parsedItems.length} รายการเรียบร้อยแล้ว`,
+                `Successfully imported ${parsedItems.length} registration records.`
+              ),
+            });
+            setTimeout(() => setRegBackupNotice(null), 6000);
+          } catch (err) {
+            setRegBackupNotice({
+              type: 'error',
+              text:
+                err instanceof Error
+                  ? err.message
+                  : t('ไม่สามารถนำเข้าประวัติการลงทะเบียนได้', 'Failed to import registration history.'),
+            });
+          } finally {
+            setRegImportLoading(false);
+          }
+        },
+      });
+    } catch (err) {
+      setRegBackupNotice({
+        type: 'error',
+        text:
+          err instanceof Error
+            ? err.message
+            : t('ไม่สามารถอ่านไฟล์สำรองได้ กรุณาตรวจสอบรูปแบบไฟล์', 'Unable to read backup file. Please check file format.'),
+      });
+    } finally {
+      setRegImportLoading(false);
+    }
   };
 
   const handleConfirmNewParty = () => {
@@ -1024,7 +1147,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
             {eligibleCandidates.length} <span className="text-xs font-semibold text-amber-700/80 dark:text-amber-200/80 font-sans">{t('คน', 'eligible')}</span>
           </div>
           <div className="text-[11px] text-slate-600 dark:text-purple-200/70 mt-1">
-            {t('เฉพาะผู้ลงทะเบียนและไม่ติดบล็อค', 'Checked-in & unblocked guests')}
+            {t('เฉพาะผู้ลงทะเบียนและลงชื่อประสงค์เข้าร่วมงาน', 'Checked-in & confirmed attendees only')}
           </div>
         </div>
 
@@ -2742,6 +2865,153 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
             </div>
           </div>
 
+          {/* BACKUP & IMPORT REGISTRATION HISTORY */}
+          <div className="p-6 rounded-2xl bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800 space-y-4 shadow-sm dark:shadow-none">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 pb-3 border-b border-zinc-200 dark:border-zinc-800">
+              <div className="flex items-center gap-2.5">
+                <Database className="w-5 h-5 text-cyan-600 dark:text-cyan-400 shrink-0" />
+                <div>
+                  <h3 className="text-sm font-bold text-zinc-900 dark:text-zinc-100">
+                    {t('สำรองและนำเข้าประวัติการลงทะเบียน (Backup & Import Registration History)', 'Backup & Import Registration History')}
+                  </h3>
+                  <p className="text-[11px] text-zinc-600 dark:text-zinc-400">
+                    {t(
+                      'ดาวน์โหลดไฟล์สำรองประวัติผู้ลงทะเบียนครบถ้วน (รวมรูปภาพเซลฟี่ เลขโต๊ะ เวลาเช็คอิน) หรือนำเข้ากู้คืนข้อมูลกลับเข้าสู่ระบบได้ทันที',
+                      'Download a full backup of check-in history (including selfies, table numbers & timestamps) or restore/import records back into the system.'
+                    )}
+                  </p>
+                </div>
+              </div>
+              <span className="inline-flex items-center self-start sm:self-center px-2.5 py-1 rounded-lg bg-cyan-50 dark:bg-cyan-500/15 border border-cyan-200 dark:border-cyan-500/30 text-cyan-700 dark:text-cyan-300 text-[11px] font-bold font-mono tabular-nums">
+                {t(`ปัจจุบัน ${registrations.length} คน`, `${registrations.length} checked-in`)}
+              </span>
+            </div>
+
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+              {/* Backup card */}
+              <div className="p-4 rounded-xl bg-zinc-50 dark:bg-zinc-950 border border-zinc-200 dark:border-zinc-800 flex flex-col justify-between gap-3">
+                <div>
+                  <div className="flex items-center gap-2 text-cyan-700 dark:text-cyan-300 font-bold text-xs mb-1">
+                    <Download className="w-4 h-4" />
+                    <span>{t('สำรองประวัติการลงทะเบียน (.JSON)', 'Backup Registration History (.JSON)')}</span>
+                  </div>
+                  <p className="text-[11px] text-zinc-600 dark:text-zinc-400 leading-relaxed">
+                    {t(
+                      'บันทึกข้อมูลผู้ลงทะเบียนทั้งหมดพร้อมรูปเซลฟี่ลงเครื่องเป็นไฟล์ .JSON สำหรับเก็บสำรองก่อนล้างข้อมูลหรือกู้คืนย้อนหลัง',
+                      'Saves all registration records including selfie photos into a .JSON backup file for safekeeping or later restoration.'
+                    )}
+                  </p>
+                </div>
+                <div className="flex flex-wrap gap-2">
+                  <button
+                    type="button"
+                    onClick={handleBackupRegistrations}
+                    className="min-h-[44px] flex-1 px-4 py-2 rounded-xl bg-cyan-600 hover:bg-cyan-500 text-white text-xs font-bold transition flex items-center justify-center gap-2 cursor-pointer active:scale-95 shadow-sm"
+                  >
+                    <Download className="w-3.5 h-3.5" />
+                    <span>{t(`สำรองข้อมูลลงทะเบียน (${registrations.length} คน)`, `Backup Registrations (${registrations.length})`)}</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      soundFX.playClick();
+                      exportAttendeesToExcel(registrations, luckyWinners);
+                    }}
+                    disabled={registrations.length === 0}
+                    className="min-h-[44px] px-3.5 py-2 rounded-xl bg-white dark:bg-zinc-900 hover:bg-emerald-50 dark:hover:bg-emerald-500/10 disabled:opacity-50 border border-zinc-300 dark:border-zinc-700 text-emerald-700 dark:text-emerald-300 text-xs font-bold transition flex items-center justify-center gap-1.5 cursor-pointer"
+                    title={t('ส่งออกตารางรายชื่อผู้ลงทะเบียนเป็น Excel', 'Export registration table to Excel')}
+                  >
+                    <FileSpreadsheet className="w-3.5 h-3.5" />
+                    <span>Excel</span>
+                  </button>
+                </div>
+              </div>
+
+              {/* Import / Restore card */}
+              <div className="p-4 rounded-xl bg-zinc-50 dark:bg-zinc-950 border border-zinc-200 dark:border-zinc-800 flex flex-col justify-between gap-3">
+                <div className="space-y-2.5">
+                  <div className="flex items-center gap-2 text-indigo-700 dark:text-indigo-300 font-bold text-xs">
+                    <Upload className="w-4 h-4" />
+                    <span>{t('นำเข้าประวัติการลงทะเบียน (.JSON / .XLSX)', 'Import Registration History (.JSON / .XLSX)')}</span>
+                  </div>
+                  <p className="text-[11px] text-zinc-600 dark:text-zinc-400 leading-relaxed">
+                    {t(
+                      'กู้คืนประวัติจากไฟล์สำรอง .JSON (ได้รูปเซลฟี่กลับมาครบ) หรือไฟล์ Excel/CSV รายชื่อผู้ลงทะเบียน',
+                      'Restore check-in history from a .JSON backup (with selfies) or from an Excel/CSV attendee list.'
+                    )}
+                  </p>
+                  <div className="grid grid-cols-2 gap-1.5 p-1 rounded-lg bg-zinc-200/70 dark:bg-zinc-900 border border-zinc-300/70 dark:border-zinc-800">
+                    <button
+                      type="button"
+                      onClick={() => setRegImportMode('merge')}
+                      className={`py-1.5 px-2 rounded-md text-[11px] font-bold transition cursor-pointer ${
+                        regImportMode === 'merge'
+                          ? 'bg-white dark:bg-indigo-600 text-indigo-700 dark:text-white shadow-sm'
+                          : 'text-zinc-600 dark:text-zinc-400 hover:text-zinc-900 dark:hover:text-zinc-200'
+                      }`}
+                    >
+                      {t('ผสานเพิ่มจากเดิม', 'Merge with Existing')}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setRegImportMode('replace')}
+                      className={`py-1.5 px-2 rounded-md text-[11px] font-bold transition cursor-pointer ${
+                        regImportMode === 'replace'
+                          ? 'bg-rose-600 text-white shadow-sm'
+                          : 'text-zinc-600 dark:text-zinc-400 hover:text-zinc-900 dark:hover:text-zinc-200'
+                      }`}
+                    >
+                      {t('แทนที่ของเดิมทั้งหมด', 'Replace All')}
+                    </button>
+                  </div>
+                </div>
+
+                <div>
+                  <input
+                    ref={regBackupInputRef}
+                    type="file"
+                    accept=".json,.xlsx,.xls,.csv"
+                    onChange={handleRegistrationBackupFileChange}
+                    className="hidden"
+                  />
+                  <button
+                    type="button"
+                    disabled={regImportLoading}
+                    onClick={() => {
+                      soundFX.playClick();
+                      regBackupInputRef.current?.click();
+                    }}
+                    className="min-h-[44px] w-full px-4 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-500 disabled:opacity-60 text-white text-xs font-bold transition flex items-center justify-center gap-2 cursor-pointer active:scale-95 shadow-sm"
+                  >
+                    <Upload className="w-3.5 h-3.5" />
+                    <span>
+                      {regImportLoading
+                        ? t('กำลังนำเข้าข้อมูล...', 'Importing...')
+                        : t('เลือกไฟล์นำเข้าประวัติการลงทะเบียน', 'Select Backup File to Import')}
+                    </span>
+                  </button>
+                </div>
+              </div>
+            </div>
+
+            {regBackupNotice && (
+              <div
+                className={`p-3 rounded-xl text-xs font-semibold flex items-center gap-2 border ${
+                  regBackupNotice.type === 'success'
+                    ? 'bg-emerald-50 dark:bg-emerald-500/10 border-emerald-300 dark:border-emerald-500/30 text-emerald-700 dark:text-emerald-300'
+                    : 'bg-rose-50 dark:bg-rose-500/10 border-rose-300 dark:border-rose-500/30 text-rose-700 dark:text-rose-300'
+                }`}
+              >
+                {regBackupNotice.type === 'success' ? (
+                  <CheckCircle2 className="w-4 h-4 shrink-0" />
+                ) : (
+                  <AlertTriangle className="w-4 h-4 shrink-0" />
+                )}
+                <span>{regBackupNotice.text}</span>
+              </div>
+            )}
+          </div>
+
           {/* REUSABILITY ZONE */}
           <div className="p-6 rounded-2xl bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800 space-y-4 shadow-sm dark:shadow-none">
             <div className="flex items-center gap-2 pb-3 border-b border-zinc-200 dark:border-zinc-800">
@@ -2752,24 +3022,25 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                 </h3>
                 <p className="text-[11px] text-zinc-600 dark:text-zinc-400">
                   {t(
-                    'สำหรับนำระบบนี้ไปใช้กับงานเลี้ยงถัดไป หรือเคลียร์ข้อมูลเพื่อเริ่มงานจริง',
-                    'Reuse this app for another event or clear test records before go-live.'
+                    'แยกล้างข้อมูลแต่ละส่วนได้อย่างอิสระ หรือเริ่มต้นงานเลี้ยงใหม่ทั้งหมด',
+                    'Clear registration data or Lucky Draw history independently, or start a brand-new event.'
                   )}
                 </p>
               </div>
             </div>
 
-            <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+            <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+              {/* 1. Clear Registrations ONLY */}
               <div className="p-4 rounded-xl bg-zinc-50 dark:bg-zinc-950 border border-zinc-200 dark:border-zinc-800 flex flex-col justify-between">
                 <div>
                   <div className="flex items-center gap-2 text-rose-600 dark:text-rose-400 font-bold text-xs mb-1">
-                    <RotateCcw className="w-4 h-4" />
-                    <span>{t('1. ล้างเฉพาะผู้ลงทะเบียน & ประวัติ Lucky Draw', '1. Clear Registrations & Draw History')}</span>
+                    <Users className="w-4 h-4 shrink-0" />
+                    <span>{t('1. ล้างข้อมูลผู้ลงทะเบียน', '1. Clear Registration Data')}</span>
                   </div>
                   <p className="text-[11px] text-zinc-600 dark:text-zinc-400 mb-4 leading-relaxed">
                     {t(
-                      'ลบข้อมูลผู้ที่เช็คอินเข้างานและผลการแจกรางวัลทั้งหมด แต่ยังคงรายชื่อพนักงานจากไฟล์ Excel และรายการของรางวัลไว้ตามเดิม',
-                      'Removes all check-ins and draw history while keeping your Excel roster and prize list intact.'
+                      'ลบเฉพาะข้อมูลผู้ที่ลงทะเบียนเช็คอินเข้างาน โดยยังคงประวัติการสุ่มรางวัล รายชื่อพนักงาน Excel และของรางวัลไว้ตามเดิม',
+                      'Removes check-in registration records only while preserving Lucky Draw history, Excel roster, and prizes.'
                     )}
                   </p>
                 </div>
@@ -2778,16 +3049,41 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                   onClick={handleConfirmClearRegistrations}
                   className="min-h-[44px] w-full px-4 py-2 rounded-xl bg-white dark:bg-zinc-900 hover:bg-rose-500/15 border border-rose-500/30 text-rose-700 dark:text-rose-300 text-xs font-bold transition flex items-center justify-center gap-2 cursor-pointer active:scale-95"
                 >
-                  <Trash2 className="w-3.5 h-3.5" />
-                  <span>{t(`ล้างเฉพาะผู้ลงทะเบียน (${registrations.length} คน)`, `Clear Check-ins Only (${registrations.length})`)}</span>
+                  <Trash2 className="w-3.5 h-3.5 shrink-0" />
+                  <span>{t(`ล้างข้อมูลผู้ลงทะเบียน (${registrations.length} คน)`, `Clear Registrations (${registrations.length})`)}</span>
                 </button>
               </div>
 
+              {/* 2. Clear Lucky Draw History ONLY */}
+              <div className="p-4 rounded-xl bg-zinc-50 dark:bg-zinc-950 border border-zinc-200 dark:border-zinc-800 flex flex-col justify-between">
+                <div>
+                  <div className="flex items-center gap-2 text-fuchsia-600 dark:text-fuchsia-400 font-bold text-xs mb-1">
+                    <RotateCcw className="w-4 h-4 shrink-0" />
+                    <span>{t('2. ล้างประวัติการสุ่มรางวัลทั้งหมด', '2. Clear All Lucky Draw History')}</span>
+                  </div>
+                  <p className="text-[11px] text-zinc-600 dark:text-zinc-400 mb-4 leading-relaxed">
+                    {t(
+                      'ลบเฉพาะประวัติผู้ได้รับรางวัลและคืนจำนวนของรางวัลกลับเป็นค่าเริ่มต้น โดยยังคงข้อมูลผู้ลงทะเบียนและรายชื่อพนักงาน Excel ไว้ตามเดิม',
+                      'Clears all Lucky Draw winners and restores prize quantities while keeping check-in registrations and Excel roster intact.'
+                    )}
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={handleConfirmResetLuckyDraws}
+                  className="min-h-[44px] w-full px-4 py-2 rounded-xl bg-white dark:bg-zinc-900 hover:bg-fuchsia-500/15 border border-fuchsia-500/30 text-fuchsia-700 dark:text-fuchsia-300 text-xs font-bold transition flex items-center justify-center gap-2 cursor-pointer active:scale-95"
+                >
+                  <RotateCcw className="w-3.5 h-3.5 shrink-0" />
+                  <span>{t(`ล้างประวัติการสุ่มรางวัลทั้งหมด (${luckyWinners.length} รางวัล)`, `Clear Draw History (${luckyWinners.length})`)}</span>
+                </button>
+              </div>
+
+              {/* 3. Start New Event */}
               <div className="p-4 rounded-xl bg-zinc-50 dark:bg-zinc-950 border border-zinc-200 dark:border-zinc-800 flex flex-col justify-between">
                 <div>
                   <div className="flex items-center gap-2 text-amber-600 dark:text-amber-400 font-bold text-xs mb-1">
-                    <Sparkles className="w-4 h-4" />
-                    <span>{t('2. เริ่มต้นจัดงานเลี้ยงใหม่ทั้งหมด (Start New Event)', '2. Start Brand-New Event')}</span>
+                    <Sparkles className="w-4 h-4 shrink-0" />
+                    <span>{t('3. เริ่มต้นจัดงานเลี้ยงใหม่ทั้งหมด', '3. Start Brand-New Event')}</span>
                   </div>
                   <p className="text-[11px] text-zinc-600 dark:text-zinc-400 mb-4 leading-relaxed">
                     {t(
@@ -2804,7 +3100,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                   }}
                   className="min-h-[44px] w-full px-4 py-2 rounded-xl bg-amber-400 hover:bg-amber-300 text-zinc-950 text-xs font-bold transition flex items-center justify-center gap-2 cursor-pointer active:scale-95"
                 >
-                  <Plus className="w-4 h-4" />
+                  <Plus className="w-4 h-4 shrink-0" />
                   <span>{t('เริ่มต้นจัดงานเลี้ยงใหม่', 'Start New Event')}</span>
                 </button>
               </div>

@@ -319,3 +319,261 @@ export function exportLuckyDrawReportToExcel(winners: LuckyDrawRecord[]) {
   const now = new Date().toISOString().slice(0, 10);
   XLSX.writeFile(workbook, `รายงานผลสุ่มจับรางวัล_${now}.xlsx`);
 }
+
+export interface RegistrationsBackupPayload {
+  version: number;
+  exportedAt: string;
+  eventName?: string;
+  count: number;
+  registrations: AttendeeRegistration[];
+}
+
+// Download full registration history backup as JSON (preserves selfieUrl photos, timestamps, table numbers, flags)
+export function exportRegistrationsBackupJson(
+  attendees: AttendeeRegistration[],
+  eventName?: string
+) {
+  const now = new Date();
+  const stamp = `${now.getFullYear()}${String(now.getMonth() + 1).padStart(2, '0')}${String(
+    now.getDate()
+  ).padStart(2, '0')}-${String(now.getHours()).padStart(2, '0')}${String(
+    now.getMinutes()
+  ).padStart(2, '0')}`;
+
+  const payload: RegistrationsBackupPayload = {
+    version: 1,
+    exportedAt: now.toISOString(),
+    eventName: eventName || '',
+    count: attendees.length,
+    registrations: attendees,
+  };
+
+  const blob = new Blob([JSON.stringify(payload, null, 2)], {
+    type: 'application/json;charset=utf-8',
+  });
+  const url = URL.createObjectURL(blob);
+  const link = document.createElement('a');
+  link.href = url;
+  link.download = `สำรองประวัติการลงทะเบียน_${stamp}.json`;
+  document.body.appendChild(link);
+  link.click();
+  document.body.removeChild(link);
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+
+function normalizeRegistrationItem(
+  raw: Record<string, unknown>,
+  index: number
+): AttendeeRegistration | null {
+  const empId = String(raw.employeeId ?? raw.id ?? '').trim();
+  if (!empId) return null;
+
+  const normalizedEmpId = empId.replace(/^REG_/i, '').trim() || empId;
+  const fullName = String(raw.fullName ?? '').trim() || `พนักงาน ${normalizedEmpId}`;
+  const nickname = String(raw.nickname ?? '').trim();
+  const department = String(raw.department ?? '').trim() || 'ทั่วไป';
+  const tableNumber = String(raw.tableNumber ?? '').trim() || 'โต๊ะกลาง';
+  const phone = String(raw.phone ?? '').trim() || '-';
+  const selfieUrl = String(raw.selfieUrl ?? '').trim() || 'photo-pending';
+  const rawDate = String(raw.registeredAt ?? '').trim();
+  const parsedDate = rawDate ? new Date(rawDate) : new Date();
+  const registeredAt = !isNaN(parsedDate.getTime())
+    ? parsedDate.toISOString()
+    : new Date(Date.now() - index * 1000).toISOString();
+  const dietaryOrNote = String(raw.dietaryOrNote ?? '').trim();
+  const groupRole = String(raw.groupRole ?? '').trim() || 'พนักงานทั่วไป';
+  const isBlockedFromDraw = Boolean(raw.isBlockedFromDraw);
+
+  return {
+    id: String(raw.id ?? `REG_${normalizedEmpId.toUpperCase()}`),
+    employeeId: normalizedEmpId,
+    fullName,
+    nickname: nickname === '-' ? '' : nickname,
+    department,
+    tableNumber,
+    phone,
+    selfieUrl,
+    registeredAt,
+    dietaryOrNote: dietaryOrNote === '-' ? '' : dietaryOrNote,
+    groupRole,
+    isBlockedFromDraw,
+  };
+}
+
+// Parse registration history from either a JSON backup file or an Excel/CSV export
+export async function parseRegistrationsBackupFile(
+  file: File
+): Promise<AttendeeRegistration[]> {
+  const lowerName = file.name.toLowerCase();
+
+  if (lowerName.endsWith('.json')) {
+    const text = await file.text();
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(text);
+    } catch {
+      throw new Error('ไฟล์ JSON ไม่ถูกต้อง หรือโครงสร้างเสียหาย');
+    }
+
+    const rawArray: unknown[] = Array.isArray(parsed)
+      ? parsed
+      : parsed &&
+          typeof parsed === 'object' &&
+          Array.isArray((parsed as { registrations?: unknown[] }).registrations)
+        ? (parsed as { registrations: unknown[] }).registrations
+        : [];
+
+    if (rawArray.length === 0) {
+      throw new Error('ไม่พบข้อมูลประวัติการลงทะเบียนในไฟล์สำรองนี้');
+    }
+
+    const items: AttendeeRegistration[] = [];
+    rawArray.forEach((entry, idx) => {
+      if (entry && typeof entry === 'object') {
+        const normalized = normalizeRegistrationItem(
+          entry as Record<string, unknown>,
+          idx
+        );
+        if (normalized) items.push(normalized);
+      }
+    });
+
+    if (items.length === 0) {
+      throw new Error('ไม่พบรายการที่มีรหัสพนักงานถูกต้องในไฟล์สำรอง');
+    }
+
+    return items;
+  }
+
+  // Fallback: Excel (.xlsx / .xls) or CSV registration export
+  const buffer = await file.arrayBuffer();
+  const workbook = XLSX.read(buffer, { type: 'array' });
+  const firstSheetName = workbook.SheetNames[0];
+  if (!firstSheetName) {
+    throw new Error('ไม่พบแผ่นงาน (Sheet) ในไฟล์ Excel นี้');
+  }
+
+  const sheet = workbook.Sheets[firstSheetName];
+  const rawRows: Record<string, unknown>[] = XLSX.utils.sheet_to_json(sheet, { defval: '' });
+  if (rawRows.length === 0) {
+    throw new Error('ไฟล์ไม่มีข้อมูลประวัติการลงทะเบียน');
+  }
+
+  const parsedList: AttendeeRegistration[] = [];
+  rawRows.forEach((row, index) => {
+    let employeeId = '';
+    let fullName = '';
+    let nickname = '';
+    let department = '';
+    let tableNumber = '';
+    let groupRole = 'พนักงานทั่วไป';
+    let phone = '';
+    let registeredAt = '';
+    let dietaryOrNote = '';
+    let selfieUrl = '';
+    let isBlockedFromDraw = false;
+
+    for (const [key, val] of Object.entries(row)) {
+      const norm = normalizeKey(key);
+      const strVal = String(val ?? '').trim();
+
+      if (
+        norm.includes('รหัส') ||
+        norm.includes('employeeid') ||
+        norm.includes('empid') ||
+        norm === 'id'
+      ) {
+        if (!employeeId) employeeId = strVal;
+      } else if (
+        norm.includes('ชื่อนามสกุล') ||
+        norm.includes('fullname') ||
+        norm.includes('name') ||
+        (norm.includes('ชื่อ') && !norm.includes('เล่น'))
+      ) {
+        if (!fullName) fullName = strVal;
+      } else if (norm.includes('ชื่อเล่น') || norm.includes('nickname') || norm.includes('nick')) {
+        if (!nickname) nickname = strVal === '-' ? '' : strVal;
+      } else if (
+        norm.includes('แผนก') ||
+        norm.includes('ฝ่าย') ||
+        norm.includes('สังกัด') ||
+        norm.includes('department') ||
+        norm.includes('dept')
+      ) {
+        if (!department) department = strVal;
+      } else if (
+        norm.includes('โต๊ะ') ||
+        norm.includes('table') ||
+        norm.includes('seat')
+      ) {
+        if (!tableNumber) tableNumber = strVal;
+      } else if (
+        norm.includes('กลุ่ม') ||
+        norm.includes('บทบาท') ||
+        norm.includes('role') ||
+        norm.includes('group')
+      ) {
+        if (strVal && strVal !== '-') groupRole = strVal;
+      } else if (
+        norm.includes('เบอร์') ||
+        norm.includes('โทร') ||
+        norm.includes('phone') ||
+        norm.includes('mobile')
+      ) {
+        if (!phone) phone = strVal;
+      } else if (
+        norm.includes('เวลาลงทะเบียน') ||
+        norm.includes('registeredat') ||
+        norm.includes('timestamp') ||
+        norm.includes('checkin')
+      ) {
+        if (!registeredAt) registeredAt = strVal;
+      } else if (
+        norm.includes('หมายเหตุ') ||
+        norm.includes('อาหาร') ||
+        norm.includes('note') ||
+        norm.includes('diet')
+      ) {
+        if (!dietaryOrNote) dietaryOrNote = strVal === '-' ? '' : strVal;
+      } else if (norm.includes('selfie') || norm.includes('photo') || norm.includes('รูป')) {
+        if (strVal.startsWith('data:image') || strVal.startsWith('http')) {
+          selfieUrl = strVal;
+        }
+      } else if (norm.includes('บล็อค') || norm.includes('block') || norm.includes('exclude')) {
+        const lower = strVal.toLowerCase();
+        isBlockedFromDraw =
+          lower === 'true' || lower === 'yes' || lower === '1' || strVal === 'ใช่' || strVal === 'บล็อค';
+      }
+    }
+
+    if (!employeeId) return;
+
+    const normalized = normalizeRegistrationItem(
+      {
+        employeeId,
+        fullName,
+        nickname,
+        department,
+        tableNumber,
+        groupRole,
+        phone,
+        registeredAt,
+        dietaryOrNote,
+        selfieUrl,
+        isBlockedFromDraw,
+      },
+      index
+    );
+
+    if (normalized) {
+      parsedList.push(normalized);
+    }
+  });
+
+  if (parsedList.length === 0) {
+    throw new Error('ไม่พบข้อมูลผู้ลงทะเบียนที่มีรหัสพนักงานในไฟล์ Excel นี้');
+  }
+
+  return parsedList;
+}
+
