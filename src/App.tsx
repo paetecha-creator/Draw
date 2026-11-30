@@ -88,13 +88,25 @@ export default function App() {
       window.location.hash === '#checkin'
     );
   });
+  const [isLiveFullscreen, setIsLiveFullscreen] = useState<boolean>(() => {
+    if (typeof window === 'undefined') return false;
+    const searchParams = new URLSearchParams(window.location.search);
+    return (
+      searchParams.get('live') === '1' ||
+      searchParams.get('live') === 'true' ||
+      window.location.hash === '#live'
+    );
+  });
   const isVipDrawingRef = useRef(false);
 
   useEffect(() => {
     if (currentView !== 'checkin' && isCheckinFullscreen) {
       setIsCheckinFullscreen(false);
     }
-  }, [currentView, isCheckinFullscreen]);
+    if (currentView !== 'livedraw' && isLiveFullscreen) {
+      setIsLiveFullscreen(false);
+    }
+  }, [currentView, isCheckinFullscreen, isLiveFullscreen]);
 
   // Automatic full-screen experience across all devices (Desktop, Android, Tablet, TV, iOS)
   useEffect(() => {
@@ -479,6 +491,37 @@ export default function App() {
     }
   };
 
+  const handleToggleAttendeeBlock = async (
+    attendee: AttendeeRegistration,
+    isBlocked: boolean
+  ) => {
+    const empUpper = attendee.employeeId.trim().toUpperCase();
+    setRegistrations((prev) =>
+      prev.map((r) =>
+        r.employeeId.trim().toUpperCase() === empUpper
+          ? { ...r, isBlockedFromDraw: isBlocked }
+          : r
+      )
+    );
+    setRoster((prev) =>
+      prev.map((emp) =>
+        emp.id.trim().toUpperCase() === empUpper
+          ? { ...emp, isBlockedFromDraw: isBlocked }
+          : emp
+      )
+    );
+    try {
+      await FirestoreService.setAttendeeBlockStatus(
+        attendee,
+        isBlocked,
+        roster,
+        registrations
+      );
+    } catch (err) {
+      console.warn('Toggle attendee block sync warning:', err);
+    }
+  };
+
   const handleResetAllLuckyDraws = async () => {
     setLuckyWinners([]);
     setPrizes((prev) => prev.map((p) => ({ ...p, remaining: p.quantity })));
@@ -623,7 +666,9 @@ export default function App() {
     setCurrentView(myRegistration ? 'ticket' : 'register');
   };
 
-  const hideNavigationChrome = currentView === 'checkin' && isCheckinFullscreen;
+  const hideNavigationChrome =
+    (currentView === 'checkin' && isCheckinFullscreen) ||
+    (currentView === 'livedraw' && isLiveFullscreen);
 
   return (
     <div
@@ -738,6 +783,13 @@ export default function App() {
                 totalRosterCount={liveRosterCount}
                 onBackToTicket={() => setCurrentView('ticket')}
                 hasMyPass={!!myRegistration}
+                isAdminLoggedIn={isAdminLoggedIn}
+                isFullscreen={isLiveFullscreen}
+                onFullscreenChange={setIsLiveFullscreen}
+                onBackToAdmin={() => {
+                  setIsLiveFullscreen(false);
+                  setCurrentView('admin');
+                }}
               />
             )}
 
@@ -783,6 +835,7 @@ export default function App() {
                     onAddLuckyWinner={handleAddLuckyWinner}
                     onDeleteLuckyWinner={handleDeleteLuckyWinner}
                     onForfeitAndBlockWinner={handleForfeitAndBlockWinner}
+                    onToggleAttendeeBlock={handleToggleAttendeeBlock}
                     onResetAllLuckyDraws={handleResetAllLuckyDraws}
                     onClearRegistrations={handleClearRegistrations}
                     onImportRegistrations={handleImportRegistrations}

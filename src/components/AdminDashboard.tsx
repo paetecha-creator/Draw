@@ -79,6 +79,7 @@ interface AdminDashboardProps {
   onAddLuckyWinner: (winner: LuckyDrawRecord) => void;
   onDeleteLuckyWinner: (recordId: string) => void;
   onForfeitAndBlockWinner?: (record: LuckyDrawRecord) => Promise<void> | void;
+  onToggleAttendeeBlock?: (attendee: AttendeeRegistration, isBlocked: boolean) => Promise<void> | void;
   onResetAllLuckyDraws: () => void;
   onClearRegistrations?: () => void;
   onImportRegistrations?: (items: AttendeeRegistration[], mode: 'merge' | 'replace') => Promise<number> | void;
@@ -102,6 +103,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
   onAddLuckyWinner,
   onDeleteLuckyWinner,
   onForfeitAndBlockWinner,
+  onToggleAttendeeBlock,
   onResetAllLuckyDraws,
   onClearRegistrations,
   onImportRegistrations,
@@ -187,6 +189,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
   const [regImportLoading, setRegImportLoading] = useState(false);
   const [regBackupNotice, setRegBackupNotice] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
   const [copyLinkNotice, setCopyLinkNotice] = useState(false);
+  const [copyLiveLinkNotice, setCopyLiveLinkNotice] = useState(false);
   const [brokenImages, setBrokenImages] = useState<Record<string, boolean>>({});
 
   // Prize Modal Management state
@@ -703,6 +706,21 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
     soundFX.playClick();
     setCopyLinkNotice(true);
     setTimeout(() => setCopyLinkNotice(false), 3000);
+  };
+
+  const getLiveShareUrl = () => {
+    const base = window.location.origin + window.location.pathname;
+    return `${base}?live=1`;
+  };
+
+  const handleCopyLiveLink = () => {
+    const url = getLiveShareUrl();
+    if (navigator.clipboard) {
+      navigator.clipboard.writeText(url).catch(() => {});
+    }
+    soundFX.playClick();
+    setCopyLiveLinkNotice(true);
+    setTimeout(() => setCopyLiveLinkNotice(false), 3000);
   };
 
   const getTrueRemaining = (prize: Prize | undefined | null): number => {
@@ -1280,6 +1298,27 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
               <span>{t('เปิดจอ LIVE', 'Open LIVE')}</span>
             </button>
           )}
+
+          <button
+            type="button"
+            onClick={handleCopyLiveLink}
+            className="min-h-[42px] px-3.5 py-2 rounded-xl bg-fuchsia-50 dark:bg-fuchsia-500/15 hover:bg-fuchsia-100 dark:hover:bg-fuchsia-500/25 text-fuchsia-800 dark:text-fuchsia-200 border border-fuchsia-300 dark:border-fuchsia-400/40 font-bold text-xs flex items-center gap-1.5 transition cursor-pointer active:scale-95"
+            title={t('คัดลอกลิ้งก์หน้าจอ LIVE สำหรับเปิดบนจอใหญ่แบบเต็มจอ', 'Copy LIVE screen link for full-screen stage display')}
+          >
+            {copyLiveLinkNotice ? (
+              <>
+                <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" />
+                <span className="text-emerald-700 dark:text-emerald-300">
+                  {t('คัดลอกลิ้งก์หน้าจอ Live แล้ว!', 'LIVE Link Copied!')}
+                </span>
+              </>
+            ) : (
+              <>
+                <Copy className="w-3.5 h-3.5" />
+                <span>{t('คัดลอกลิ้งก์หน้าจอ Live', 'Copy Live Link')}</span>
+              </>
+            )}
+          </button>
 
           {onOpenVipView && (
             <button
@@ -1965,10 +2004,15 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
           <div className="md:hidden space-y-2.5">
             {filteredAttendees.length > 0 ? (
               filteredAttendees.map((att) => {
-                const hasWon = wonEmployeeIds.has(att.employeeId.toUpperCase());
-                const isBlocked =
-                  att.isBlockedFromDraw ||
-                  (att.groupRole && blockedGroupSet.has(att.groupRole));
+                const empUpper = att.employeeId.trim().toUpperCase();
+                const hasWon = wonEmployeeIds.has(empUpper);
+                const rosterMatch = roster.find((r) => r.id.trim().toUpperCase() === empUpper);
+                const isIndividualBlocked = Boolean(
+                  att.isBlockedFromDraw || rosterMatch?.isBlockedFromDraw
+                );
+                const isGroupBlocked = Boolean(
+                  att.groupRole && blockedGroupSet.has(att.groupRole)
+                );
 
                 return (
                   <div
@@ -1999,14 +2043,48 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                             <span className="text-[10px] font-semibold text-amber-700 dark:text-amber-300 shrink-0">
                               {t('ได้รางวัลแล้ว', 'Won')}
                             </span>
-                          ) : isBlocked ? (
-                            <span className="text-[10px] font-semibold text-rose-600 dark:text-rose-400 shrink-0">
-                              {t('ถูกบล็อค', 'Blocked')}
-                            </span>
                           ) : (
-                            <span className="text-[10px] font-semibold text-emerald-600 dark:text-emerald-400 shrink-0">
-                              {t('พร้อมลุ้น', 'Eligible')}
-                            </span>
+                            <div className="flex items-center gap-1.5 shrink-0">
+                              {isIndividualBlocked ? (
+                                <span className="text-[10px] font-semibold text-rose-600 dark:text-rose-400">
+                                  {t('ถูกบล็อค', 'Blocked')}
+                                </span>
+                              ) : isGroupBlocked ? (
+                                <span className="text-[10px] font-semibold text-rose-600 dark:text-rose-400">
+                                  {t('บล็อคกลุ่ม', 'Group Blocked')}
+                                </span>
+                              ) : (
+                                <span className="text-[10px] font-semibold text-emerald-600 dark:text-emerald-400">
+                                  {t('พร้อมลุ้น', 'Eligible')}
+                                </span>
+                              )}
+                              {onToggleAttendeeBlock && (
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    soundFX.playClick();
+                                    onToggleAttendeeBlock(att, !isIndividualBlocked);
+                                  }}
+                                  className={`px-2 py-1 rounded-lg text-[10px] font-bold border transition cursor-pointer active:scale-95 flex items-center gap-1 ${
+                                    isIndividualBlocked
+                                      ? 'bg-emerald-50 dark:bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 border-emerald-300 dark:border-emerald-500/40'
+                                      : 'bg-rose-50 dark:bg-rose-500/15 text-rose-700 dark:text-rose-300 border-rose-300 dark:border-rose-500/40'
+                                  }`}
+                                >
+                                  {isIndividualBlocked ? (
+                                    <>
+                                      <Unlock className="w-3 h-3" />
+                                      <span>{t('ปลดบล็อค', 'Unblock')}</span>
+                                    </>
+                                  ) : (
+                                    <>
+                                      <Ban className="w-3 h-3" />
+                                      <span>{t('บล็อค', 'Block')}</span>
+                                    </>
+                                  )}
+                                </button>
+                              )}
+                            </div>
                           )
                         )}
                       </div>
@@ -2050,10 +2128,15 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                 <tbody className="divide-y divide-zinc-200 dark:divide-zinc-800/80 text-zinc-700 dark:text-zinc-300">
                   {filteredAttendees.length > 0 ? (
                     filteredAttendees.map((att) => {
-                      const hasWon = wonEmployeeIds.has(att.employeeId.toUpperCase());
-                      const isBlocked =
-                        att.isBlockedFromDraw ||
-                        (att.groupRole && blockedGroupSet.has(att.groupRole));
+                      const empUpper = att.employeeId.trim().toUpperCase();
+                      const hasWon = wonEmployeeIds.has(empUpper);
+                      const rosterMatch = roster.find((r) => r.id.trim().toUpperCase() === empUpper);
+                      const isIndividualBlocked = Boolean(
+                        att.isBlockedFromDraw || rosterMatch?.isBlockedFromDraw
+                      );
+                      const isGroupBlocked = Boolean(
+                        att.groupRole && blockedGroupSet.has(att.groupRole)
+                      );
 
                       return (
                         <tr key={att.id} className="hover:bg-zinc-50 dark:hover:bg-zinc-800/40 transition">
@@ -2106,16 +2189,52 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                                   <Trophy className="w-3.5 h-3.5" />
                                   <span>{t('ได้รางวัลแล้ว', 'Won')}</span>
                                 </span>
-                              ) : isBlocked ? (
-                                <span className="inline-flex items-center gap-1 text-[11px] font-semibold text-rose-600 dark:text-rose-400">
-                                  <ShieldAlert className="w-3.5 h-3.5" />
-                                  <span>{t('ถูกบล็อค', 'Blocked')}</span>
-                                </span>
                               ) : (
-                                <span className="inline-flex items-center gap-1 text-[11px] font-semibold text-emerald-600 dark:text-emerald-400">
-                                  <CheckCircle2 className="w-3.5 h-3.5" />
-                                  <span>{t('พร้อมลุ้นรางวัล', 'Eligible')}</span>
-                                </span>
+                                <div className="flex items-center gap-2 flex-wrap">
+                                  {isIndividualBlocked ? (
+                                    <span className="inline-flex items-center gap-1 text-[11px] font-semibold text-rose-600 dark:text-rose-400">
+                                      <ShieldAlert className="w-3.5 h-3.5" />
+                                      <span>{t('ถูกบล็อค', 'Blocked')}</span>
+                                    </span>
+                                  ) : isGroupBlocked ? (
+                                    <span className="inline-flex items-center gap-1 text-[11px] font-semibold text-rose-600 dark:text-rose-400">
+                                      <ShieldAlert className="w-3.5 h-3.5" />
+                                      <span>{t('ถูกบล็อค (กลุ่ม)', 'Blocked (Group)')}</span>
+                                    </span>
+                                  ) : (
+                                    <span className="inline-flex items-center gap-1 text-[11px] font-semibold text-emerald-600 dark:text-emerald-400">
+                                      <CheckCircle2 className="w-3.5 h-3.5" />
+                                      <span>{t('พร้อมลุ้นรางวัล', 'Eligible')}</span>
+                                    </span>
+                                  )}
+
+                                  {onToggleAttendeeBlock && (
+                                    <button
+                                      type="button"
+                                      onClick={() => {
+                                        soundFX.playClick();
+                                        onToggleAttendeeBlock(att, !isIndividualBlocked);
+                                      }}
+                                      className={`px-2.5 py-1 rounded-lg text-[11px] font-bold border transition cursor-pointer active:scale-95 inline-flex items-center gap-1 ${
+                                        isIndividualBlocked
+                                          ? 'bg-emerald-50 dark:bg-emerald-500/15 hover:bg-emerald-100 dark:hover:bg-emerald-500/25 text-emerald-700 dark:text-emerald-300 border-emerald-300 dark:border-emerald-500/40'
+                                          : 'bg-rose-50 dark:bg-rose-500/15 hover:bg-rose-100 dark:hover:bg-rose-500/25 text-rose-700 dark:text-rose-300 border-rose-300 dark:border-rose-500/40'
+                                      }`}
+                                    >
+                                      {isIndividualBlocked ? (
+                                        <>
+                                          <Unlock className="w-3 h-3" />
+                                          <span>{t('ปลดบล็อค', 'Unblock')}</span>
+                                        </>
+                                      ) : (
+                                        <>
+                                          <Ban className="w-3 h-3" />
+                                          <span>{t('บล็อค', 'Block')}</span>
+                                        </>
+                                      )}
+                                    </button>
+                                  )}
+                                </div>
                               )}
                             </td>
                           )}
@@ -2146,8 +2265,6 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                   setIsFairChancePinModalOpen(true);
                 }}
                 className="w-9 h-9 rounded-xl bg-white/80 dark:bg-[#140a2b] hover:bg-fuchsia-50 dark:hover:bg-white/10 border border-fuchsia-200 dark:border-purple-500/30 hover:border-fuchsia-400 text-slate-400 dark:text-purple-400/60 hover:text-fuchsia-600 dark:hover:text-cyan-300 flex items-center justify-center transition cursor-pointer"
-                title={t('การคัดกรอง & บล็อคกลุ่มผู้ใช้งานเพื่อความยุติธรรม', 'Fair-Chance Filtering & Group Blocking')}
-                aria-label={t('เปิดเมนูการคัดกรองสิทธิ์', 'Open Fair-Chance Filter Menu')}
               >
                 <ShieldAlert className="w-4 h-4" />
               </button>

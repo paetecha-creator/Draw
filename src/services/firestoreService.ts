@@ -1238,6 +1238,84 @@ export const FirestoreService = {
     }
   },
 
+  async setAttendeeBlockStatus(
+    attendee: AttendeeRegistration,
+    isBlocked: boolean,
+    roster: EmployeeRoster[],
+    registrations: AttendeeRegistration[]
+  ): Promise<void> {
+    const targetEmpIdUpper = attendee.employeeId.trim().toUpperCase();
+
+    const currentRegs =
+      this.getCachedRegistrations().length > 0 ? this.getCachedRegistrations() : registrations;
+    const matchingRegs = currentRegs.filter(
+      (r) => r.employeeId.trim().toUpperCase() === targetEmpIdUpper
+    );
+    const nextRegs = currentRegs.map((r) =>
+      r.employeeId.trim().toUpperCase() === targetEmpIdUpper
+        ? { ...r, isBlockedFromDraw: isBlocked }
+        : r
+    );
+
+    const currentRoster = this.getCachedRoster().length > 0 ? this.getCachedRoster() : roster;
+    const nextRoster = currentRoster.map((emp) =>
+      emp.id.trim().toUpperCase() === targetEmpIdUpper
+        ? { ...emp, isBlockedFromDraw: isBlocked }
+        : emp
+    );
+
+    writeCache(CACHE_KEYS.REGISTRATIONS, nextRegs);
+    writeCache(CACHE_KEYS.ROSTER, nextRoster);
+    emitLocalSync('all');
+
+    const primaryDocId = attendee.id
+      ? toSafeDocId('', attendee.id)
+      : toSafeDocId('REG_', targetEmpIdUpper);
+
+    try {
+      const batch = writeBatch(db);
+
+      const regDocIds = new Set<string>([toSafeDocId('REG_', targetEmpIdUpper), primaryDocId]);
+      matchingRegs.forEach((r) => {
+        if (r.id) regDocIds.add(toSafeDocId('', r.id));
+      });
+
+      const baseReg = matchingRegs[0] || attendee;
+      regDocIds.forEach((rDocId) => {
+        batch.set(
+          doc(db, COLLECTIONS.REGISTRATIONS, rDocId),
+          sanitizeRegistrationPayload({ ...baseReg, isBlockedFromDraw: isBlocked }, rDocId)
+        );
+      });
+
+      const matchedRoster = nextRoster.find(
+        (emp) => emp.id.trim().toUpperCase() === targetEmpIdUpper
+      );
+      if (matchedRoster) {
+        const rosterDocId = toSafeDocId('', matchedRoster.id);
+        batch.set(
+          doc(db, COLLECTIONS.ROSTER, rosterDocId),
+          sanitizeRosterPayload({ ...matchedRoster, isBlockedFromDraw: isBlocked })
+        );
+      }
+
+      await batch.commit();
+    } catch (error) {
+      if (isOfflineOrNetworkError(error)) {
+        console.warn('Attendee block toggle cached locally (Firestore offline).');
+        return;
+      }
+      if (isPermissionError(error)) {
+        handleFirestoreError(
+          error,
+          OperationType.WRITE,
+          `${COLLECTIONS.REGISTRATIONS}/${primaryDocId}`
+        );
+      }
+      console.warn('setAttendeeBlockStatus warning:', error);
+    }
+  },
+
   async resetAllLuckyDraws(prizes: Prize[]): Promise<void> {
     writeCache(CACHE_KEYS.LUCKY_WINNERS, []);
     writeCache(

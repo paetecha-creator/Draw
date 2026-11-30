@@ -20,6 +20,8 @@ import {
   CheckCircle2,
   Minimize2,
   Maximize2,
+  Copy,
+  ArrowLeft,
 } from 'lucide-react';
 import { AttendeeRegistration, LuckyDrawRecord, PartyConfig, Prize } from '../types/party';
 import { soundFX } from '../utils/audio';
@@ -33,6 +35,10 @@ interface LiveDrawFeedProps {
   totalRosterCount?: number;
   onBackToTicket: () => void;
   hasMyPass: boolean;
+  isAdminLoggedIn?: boolean;
+  isFullscreen?: boolean;
+  onFullscreenChange?: (fullscreen: boolean) => void;
+  onBackToAdmin?: () => void;
 }
 
 interface ShuffleDisplayCard {
@@ -52,11 +58,25 @@ export const LiveDrawFeed: React.FC<LiveDrawFeedProps> = ({
   totalRosterCount = 0,
   onBackToTicket,
   hasMyPass,
+  isAdminLoggedIn = false,
+  isFullscreen: controlledFullscreen,
+  onFullscreenChange,
+  onBackToAdmin,
 }) => {
   const { t, lang } = usePreferences();
   const [muted, setMuted] = useState(soundFX.getMuted());
   const [brokenImages, setBrokenImages] = useState<Record<string, boolean>>({});
   const [justWonHighlight, setJustWonHighlight] = useState(false);
+  const [localFullscreen, setLocalFullscreen] = useState(false);
+  const [copiedLiveUrl, setCopiedLiveUrl] = useState(false);
+
+  const isFullscreen =
+    typeof controlledFullscreen === 'boolean' ? controlledFullscreen : localFullscreen;
+
+  const setFullscreenState = (next: boolean) => {
+    setLocalFullscreen(next);
+    onFullscreenChange?.(next);
+  };
 
   // Randomize Animation State
   const [isAnimatingDraw, setIsAnimatingDraw] = useState(false);
@@ -301,6 +321,50 @@ export const LiveDrawFeed: React.FC<LiveDrawFeedProps> = ({
     return () => clearInterval(interval);
   }, [config.claimCountdownEndAt, isAnimatingDraw]);
 
+  useEffect(() => {
+    const onFsChange = () => {
+      if (!document.fullscreenElement) {
+        setFullscreenState(false);
+      }
+    };
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape' && isFullscreen) {
+        setFullscreenState(false);
+      }
+    };
+    document.addEventListener('fullscreenchange', onFsChange);
+    window.addEventListener('keydown', onKeyDown);
+    return () => {
+      document.removeEventListener('fullscreenchange', onFsChange);
+      window.removeEventListener('keydown', onKeyDown);
+    };
+  }, [isFullscreen]);
+
+  const toggleFullscreen = () => {
+    soundFX.playClick();
+    if (!isFullscreen) {
+      setFullscreenState(true);
+      if (!document.fullscreenElement) {
+        document.documentElement.requestFullscreen?.().catch(() => {});
+      }
+    } else {
+      setFullscreenState(false);
+      if (document.fullscreenElement) {
+        document.exitFullscreen?.().catch(() => {});
+      }
+    }
+  };
+
+  const handleCopyLiveUrl = () => {
+    soundFX.playClick();
+    if (typeof window !== 'undefined') {
+      const url = `${window.location.origin}${window.location.pathname}?live=1`;
+      navigator.clipboard?.writeText(url).catch(() => {});
+    }
+    setCopiedLiveUrl(true);
+    setTimeout(() => setCopiedLiveUrl(false), 2500);
+  };
+
   const toggleSound = () => {
     const nextMuted = !muted;
     setMuted(nextMuted);
@@ -323,7 +387,7 @@ export const LiveDrawFeed: React.FC<LiveDrawFeedProps> = ({
   const isCountdownWarning = countdownSeconds !== null && countdownSeconds > 10 && countdownSeconds <= 20;
 
   return (
-    <div className="w-full max-w-3xl mx-auto pb-12">
+    <div className={`w-full mx-auto ${isFullscreen ? 'max-w-6xl py-2' : 'max-w-3xl pb-12'}`}>
       {/* =========================================================================
           FULL-SCREEN GIANT COUNTDOWN OVERLAY (Synced when Admin starts countdown)
       ========================================================================= */}
@@ -518,7 +582,49 @@ export const LiveDrawFeed: React.FC<LiveDrawFeedProps> = ({
           </h2>
         </div>
 
-        <div className="flex items-center gap-2 shrink-0">
+        <div className="flex flex-wrap items-center justify-end gap-2 shrink-0">
+          {!isFullscreen && (
+            <button
+              type="button"
+              onClick={handleCopyLiveUrl}
+              className="min-h-[44px] px-3 py-2 rounded-xl bg-white dark:bg-violet-950/80 border border-cyan-300/70 dark:border-cyan-500/40 text-zinc-800 dark:text-cyan-200 hover:bg-cyan-50 dark:hover:bg-violet-900 text-xs font-bold flex items-center gap-1.5 transition cursor-pointer"
+              title={t('คัดลอกลิงก์หน้าจอ LIVE สำหรับเปิดบนจอเวที', 'Copy LIVE screen link for stage display')}
+            >
+              {copiedLiveUrl ? (
+                <>
+                  <CheckCircle2 className="w-3.5 h-3.5 text-emerald-500" />
+                  <span className="text-emerald-600 dark:text-emerald-300">
+                    {t('คัดลอกลิ้งก์แล้ว!', 'Copied!')}
+                  </span>
+                </>
+              ) : (
+                <>
+                  <Copy className="w-3.5 h-3.5" />
+                  <span className="hidden sm:inline">{t('คัดลอกลิ้งก์ LIVE', 'Copy LIVE Link')}</span>
+                </>
+              )}
+            </button>
+          )}
+
+          <button
+            type="button"
+            onClick={toggleFullscreen}
+            className="min-h-[44px] px-3.5 py-2 rounded-xl bg-gradient-to-r from-fuchsia-600 to-violet-600 hover:from-fuchsia-500 hover:to-violet-500 text-white text-xs font-bold flex items-center gap-1.5 shadow-md transition cursor-pointer"
+            title={isFullscreen ? t('ออกจากโหมดเต็มจอ', 'Exit Fullscreen') : t('ขยายเต็มจอ (Full Screen)', 'Full Screen')}
+          >
+            {isFullscreen ? (
+              <>
+                <Minimize2 className="w-4 h-4" />
+                <span>{t('ออกจากเต็มจอ', 'Exit Fullscreen')}</span>
+              </>
+            ) : (
+              <>
+                <Maximize2 className="w-4 h-4" />
+                <span>{t('ขยายเต็มจอ', 'Full Screen')}</span>
+              </>
+            )}
+          </button>
+
           <button
             type="button"
             onClick={toggleSound}
@@ -532,7 +638,21 @@ export const LiveDrawFeed: React.FC<LiveDrawFeedProps> = ({
             )}
           </button>
 
-          {hasMyPass && (
+          {!isFullscreen && isAdminLoggedIn && onBackToAdmin && (
+            <button
+              type="button"
+              onClick={() => {
+                soundFX.playClick();
+                onBackToAdmin();
+              }}
+              className="min-h-[44px] px-3 py-2 rounded-xl bg-white dark:bg-violet-950/80 border border-fuchsia-300/60 dark:border-fuchsia-500/40 text-zinc-800 dark:text-zinc-100 hover:bg-fuchsia-50 dark:hover:bg-violet-900 text-xs font-bold flex items-center gap-1.5 transition cursor-pointer"
+            >
+              <ArrowLeft className="w-3.5 h-3.5" />
+              <span className="hidden sm:inline">{t('กลับแอดมิน', 'Admin')}</span>
+            </button>
+          )}
+
+          {!isFullscreen && hasMyPass && (
             <button
               type="button"
               onClick={onBackToTicket}
