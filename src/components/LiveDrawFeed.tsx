@@ -664,55 +664,11 @@ export const LiveDrawFeed: React.FC<LiveDrawFeedProps> = ({
         </div>
       </div>
 
-      {/* LIVE ARMED STATUS BANNER (Real-time sync when Admin unlocks VIP Draw button!) */}
-      {!isAnimatingDraw && config.isVipTriggerActive && armedPrize && (
-        <div className="mb-6 rounded-3xl p-[2px] bg-gradient-to-r from-fuchsia-500 via-amber-400 to-cyan-400 animate-gradient-flow shadow-2xl shadow-fuchsia-500/25">
-          <div className="rounded-[22px] bg-white/95 dark:bg-[#16082e]/95 p-4 sm:p-5 flex flex-col sm:flex-row items-center gap-4">
-            <div className="relative w-16 h-16 rounded-2xl overflow-hidden bg-gradient-to-tr from-fuchsia-500 to-amber-400 p-[2px] shrink-0">
-              <div className="w-full h-full rounded-[14px] overflow-hidden bg-zinc-100 dark:bg-zinc-950 flex items-center justify-center">
-                {armedPrize.imageUrl && !brokenImages[armedPrize.id] ? (
-                  <img
-                    src={armedPrize.imageUrl}
-                    alt={armedPrize.name}
-                    className="w-full h-full object-cover"
-                    referrerPolicy="no-referrer"
-                    onError={() => setBrokenImages((prev) => ({ ...prev, [armedPrize.id]: true }))}
-                  />
-                ) : (
-                  <Gift className="w-7 h-7 text-fuchsia-500" />
-                )}
-              </div>
-            </div>
-
-            <div className="flex-1 min-w-0 text-center sm:text-left">
-              <div className="inline-flex items-center gap-1.5 text-xs font-extrabold text-emerald-600 dark:text-emerald-300">
-                <Radio className="w-4 h-4 animate-pulse text-fuchsia-500 dark:text-amber-300" />
-                <span>
-                  {t(
-                    'แอดมินเปิดสิทธิ์รอบนี้แล้ว — กำลังรอผู้บริหารกดปุ่มจับรางวัล!',
-                    'NEXT ROUND LIVE — Waiting for Executive to Press Draw!'
-                  )}
-                </span>
-              </div>
-              <h3 className="text-lg sm:text-xl font-extrabold text-zinc-900 dark:text-white mt-0.5 truncate">
-                {armedPrize.name}
-              </h3>
-              <p className="text-xs text-zinc-600 dark:text-zinc-300">
-                {armedPrize.tier} ·{' '}
-                {t(`เหลือ ${armedPrize.remaining} รางวัล`, `${armedPrize.remaining} remaining`)}
-              </p>
-            </div>
-
-            <div className="px-4 py-2 rounded-xl bg-gradient-to-r from-fuchsia-500 via-rose-500 to-amber-400 text-white text-xs font-extrabold flex items-center gap-1.5 shrink-0 shadow-lg animate-pulse">
-              <Crown className="w-4 h-4" />
-              <span>{t('เตรียมลุ้นรางวัล!', 'Stand By!')}</span>
-            </div>
-          </div>
-        </div>
-      )}
-
       {/* =========================================================================
-          MAIN STAGE: SPECTACULAR RANDOMIZING REEL OR WINNER SPOTLIGHT + 60s COUNTDOWN
+          MAIN STAGE:
+          1) RANDOMIZING REEL (during draw animation)
+          2) GIANT ARMED PRIZE SHOWCASE (immediately when Admin unlocks next round)
+          3) WINNER SPOTLIGHT (large Prize photo + smaller Winner portrait overlaid at bottom corner)
       ========================================================================= */}
       {isAnimatingDraw && shuffleCard ? (
         <div className="mb-8 relative rounded-3xl p-[3px] bg-gradient-to-r from-fuchsia-500 via-amber-400 via-emerald-400 to-cyan-400 animate-gradient-flow shadow-2xl shadow-fuchsia-500/35 overflow-hidden">
@@ -789,6 +745,98 @@ export const LiveDrawFeed: React.FC<LiveDrawFeedProps> = ({
             </div>
           </div>
         </div>
+      ) : config.isVipTriggerActive && armedPrize ? (
+        <div className="mb-8 relative rounded-3xl p-[3px] bg-gradient-to-r from-fuchsia-500 via-amber-400 via-emerald-400 to-cyan-400 animate-gradient-flow shadow-2xl shadow-fuchsia-500/30 overflow-hidden">
+          <div className="rounded-[21px] bg-gradient-to-br from-white via-amber-50/40 to-fuchsia-50/50 dark:from-[#180835] dark:via-[#12072a] dark:to-[#081a30] p-5 sm:p-8 relative overflow-hidden">
+            {/* Ambient Stage Glows */}
+            <div className="absolute -top-24 -left-16 w-72 h-72 bg-fuchsia-500/20 rounded-full blur-3xl pointer-events-none" />
+            <div className="absolute -bottom-24 -right-16 w-72 h-72 bg-amber-400/20 rounded-full blur-3xl pointer-events-none" />
+
+            <div className="relative z-10 text-center">
+              <div className="inline-flex items-center gap-2 px-4 py-1.5 rounded-xl bg-emerald-500/15 dark:bg-emerald-400/15 border border-emerald-400/50 text-emerald-700 dark:text-emerald-300 text-xs sm:text-sm font-black tracking-wide mb-3">
+                <Radio className="w-4 h-4 animate-pulse text-fuchsia-500 dark:text-amber-300" />
+                <span>
+                  {t(
+                    'พร้อมจับรางวัลรอบถัดไป — กำลังรอผู้บริหารกดปุ่มจับรางวัล!',
+                    'NEXT PRIZE ARMED — Waiting for Executive to Press Draw!'
+                  )}
+                </span>
+              </div>
+
+              <h3 className="text-2xl sm:text-4xl font-black text-zinc-900 dark:text-white tracking-tight text-balance">
+                {armedPrize.name}
+              </h3>
+              <div className="mt-1.5 flex items-center justify-center gap-2 flex-wrap text-xs sm:text-sm font-bold">
+                <span className="text-fuchsia-600 dark:text-amber-300">{armedPrize.tier}</span>
+                <span className="text-zinc-400">·</span>
+                <span className="text-cyan-700 dark:text-cyan-300 font-mono">
+                  {t(
+                    `คงเหลือ ${armedPrize.remaining} / ${armedPrize.quantity} รางวัล`,
+                    `${armedPrize.remaining} / ${armedPrize.quantity} remaining`
+                  )}
+                </span>
+                {armedPrize.sponsor && (
+                  <>
+                    <span className="text-zinc-400">·</span>
+                    <span className="text-amber-700 dark:text-amber-200">
+                      {t(`มอบโดย ${armedPrize.sponsor}`, `Sponsored by ${armedPrize.sponsor}`)}
+                    </span>
+                  </>
+                )}
+              </div>
+
+              {/* GIANT HERO PRIZE PHOTO */}
+              <div className="mt-5 sm:mt-6 max-w-3xl mx-auto">
+                <div className="relative rounded-3xl p-1.5 bg-gradient-to-tr from-amber-400 via-fuchsia-500 to-cyan-400 shadow-2xl">
+                  <div
+                    className={`relative w-full rounded-[20px] overflow-hidden bg-gradient-to-br from-zinc-950 via-[#15082e] to-[#0a1930] flex items-center justify-center ${
+                      isFullscreen ? 'h-80 sm:h-[28rem]' : 'h-64 sm:h-96'
+                    }`}
+                  >
+                    {armedPrize.imageUrl && !brokenImages[armedPrize.id] ? (
+                      <img
+                        src={armedPrize.imageUrl}
+                        alt={armedPrize.name}
+                        className="w-full h-full object-contain p-2 sm:p-4 drop-shadow-[0_12px_32px_rgba(0,0,0,0.45)]"
+                        referrerPolicy="no-referrer"
+                        onError={() =>
+                          setBrokenImages((prev) => ({ ...prev, [armedPrize.id]: true }))
+                        }
+                      />
+                    ) : (
+                      <div className="flex flex-col items-center justify-center p-6 text-center">
+                        <div className="w-24 h-24 rounded-3xl bg-gradient-to-tr from-fuchsia-500 via-amber-400 to-cyan-400 flex items-center justify-center text-white shadow-xl mb-3 animate-float">
+                          <Gift className="w-12 h-12" />
+                        </div>
+                        <span className="text-lg sm:text-2xl font-black text-white">
+                          {armedPrize.name}
+                        </span>
+                      </div>
+                    )}
+
+                    {/* Top-left Prize Badge */}
+                    <div className="absolute top-3 left-3 sm:top-4 sm:left-4 px-3 py-1.5 rounded-xl bg-black/65 backdrop-blur-md border border-amber-400/50 text-amber-300 text-xs font-black flex items-center gap-1.5 shadow-lg">
+                      <Gift className="w-3.5 h-3.5" />
+                      <span>{t('ของรางวัลรอจับรอบนี้', 'UP NEXT')}</span>
+                    </div>
+
+                    {/* Bottom-right Standby Pill */}
+                    <div className="absolute bottom-3 right-3 sm:bottom-4 sm:right-4 px-4 py-2 rounded-xl bg-gradient-to-r from-fuchsia-600 via-rose-500 to-amber-500 text-white text-xs sm:text-sm font-black flex items-center gap-1.5 shadow-xl animate-pulse">
+                      <Crown className="w-4 h-4" />
+                      <span>{t('เตรียมลุ้นรางวัล!', 'Stand By!')}</span>
+                    </div>
+                  </div>
+                </div>
+              </div>
+
+              {armedPrize.description && (
+                <p className="mt-4 text-xs sm:text-sm text-zinc-600 dark:text-purple-200/85 max-w-xl mx-auto">
+                  {armedPrize.description}
+                </p>
+              )}
+            </div>
+          </div>
+        </div>
       ) : latestWinner ? (
         <div
           className={`mb-8 relative rounded-3xl p-[2px] bg-gradient-to-tr from-fuchsia-500 via-amber-400 to-cyan-400 shadow-2xl overflow-hidden animate-party-glow transition-all duration-500 ${
@@ -797,7 +845,7 @@ export const LiveDrawFeed: React.FC<LiveDrawFeedProps> = ({
         >
           <div className="rounded-[22px] bg-white/95 dark:bg-[#140a2b]/95 p-5 sm:p-7">
             <div className="text-center mb-5">
-              <div className="inline-flex items-center gap-1.5 text-xs font-extrabold text-fuchsia-600 dark:text-amber-300">
+              <div className="inline-flex items-center gap-1.5 text-xs sm:text-sm font-extrabold text-fuchsia-600 dark:text-amber-300">
                 <Sparkles className="w-4 h-4 text-amber-500 dark:text-fuchsia-400" />
                 <span>
                   {justWonHighlight
@@ -805,101 +853,118 @@ export const LiveDrawFeed: React.FC<LiveDrawFeedProps> = ({
                     : t('ผู้โชคดีคนล่าสุด', 'Latest Winner')}
                 </span>
               </div>
-              <h3 className="text-2xl sm:text-3xl font-extrabold text-zinc-900 dark:text-white mt-1 text-balance">
+              <h3 className="text-2xl sm:text-4xl font-black text-zinc-900 dark:text-white mt-1 text-balance">
                 {latestWinner.prizeName}
               </h3>
-              <p className="text-xs text-cyan-700 dark:text-cyan-300 font-semibold mt-0.5">
+              <p className="text-xs sm:text-sm text-cyan-700 dark:text-cyan-300 font-bold mt-0.5">
                 {latestWinner.prizeTier}
               </p>
             </div>
 
-            <div className="flex flex-col md:flex-row items-center gap-6 bg-gradient-to-br from-fuchsia-50 via-amber-50/70 to-cyan-50 dark:from-violet-950/80 dark:via-[#1b0c38] dark:to-cyan-950/60 border border-fuchsia-300/60 dark:border-fuchsia-500/35 rounded-2xl p-5">
-              {/* Paired Showcase: Winner Photo + Prize Image Side-by-Side */}
-              <div className="flex items-center gap-3 sm:gap-4 shrink-0">
-                {/* 1. Winner Photo */}
-                <div className="relative">
-                  <div className="w-32 h-40 sm:w-36 sm:h-44 rounded-2xl p-1 bg-gradient-to-tr from-fuchsia-500 via-amber-400 to-cyan-400 shadow-xl">
-                    <div className="w-full h-full rounded-xl overflow-hidden bg-zinc-200 dark:bg-zinc-900 relative">
-                      {latestWinner.selfieUrl ? (
-                        <img
-                          src={latestWinner.selfieUrl}
-                          alt={latestWinner.winnerName}
-                          className="w-full h-full object-cover"
-                          referrerPolicy="no-referrer"
-                        />
-                      ) : (
-                        <div className="w-full h-full flex items-center justify-center text-xs text-zinc-500">
-                          {t('ไม่มีรูปภาพ', 'No Photo')}
-                        </div>
-                      )}
-                      <div className="absolute inset-x-0 bottom-0 bg-gradient-to-t from-black/80 via-black/40 to-transparent py-1.5 px-2 text-center">
-                        <span className="text-[10px] font-extrabold text-white tracking-wide">
-                          {t('ผู้โชคดี', 'Winner')}
-                        </span>
+            {/* LARGE PRIZE PHOTO HERO + SMALLER WINNER PORTRAIT OVERLAID AT BOTTOM CORNER */}
+            <div className="max-w-3xl mx-auto">
+              <div className="relative rounded-3xl p-1.5 bg-gradient-to-tr from-amber-400 via-orange-500 to-fuchsia-500 shadow-2xl">
+                <div
+                  className={`relative w-full rounded-[20px] overflow-hidden bg-gradient-to-br from-zinc-950 via-[#170933] to-[#0a1c34] flex items-center justify-center ${
+                    isFullscreen ? 'h-80 sm:h-[28rem]' : 'h-72 sm:h-[25rem]'
+                  }`}
+                >
+                  {latestWinnerPrizeImage && !brokenImages[`winner_${latestWinner.prizeId}`] ? (
+                    <img
+                      src={latestWinnerPrizeImage}
+                      alt={latestWinner.prizeName}
+                      className="w-full h-full object-contain p-2 sm:p-4 drop-shadow-[0_12px_32px_rgba(0,0,0,0.45)]"
+                      referrerPolicy="no-referrer"
+                      onError={() =>
+                        setBrokenImages((prev) => ({
+                          ...prev,
+                          [`winner_${latestWinner.prizeId}`]: true,
+                        }))
+                      }
+                    />
+                  ) : (
+                    <div className="w-full h-full flex flex-col items-center justify-center p-6 text-center">
+                      <div className="w-24 h-24 rounded-3xl bg-gradient-to-tr from-amber-400 via-orange-500 to-fuchsia-500 flex items-center justify-center text-white shadow-xl mb-3">
+                        <Gift className="w-12 h-12" />
                       </div>
+                      <span className="text-lg sm:text-2xl font-black text-white line-clamp-2">
+                        {latestWinner.prizeName}
+                      </span>
                     </div>
-                  </div>
-                  <div className="absolute -top-2.5 -left-2.5 bg-gradient-to-tr from-fuchsia-500 to-rose-500 text-white p-1.5 rounded-xl shadow-lg">
-                    <Trophy className="w-4 h-4" />
-                  </div>
-                </div>
+                  )}
 
-                {/* 2. Prize Photo */}
-                <div className="relative">
-                  <div className="w-32 h-40 sm:w-36 sm:h-44 rounded-2xl p-1 bg-gradient-to-tr from-amber-400 via-orange-500 to-fuchsia-500 shadow-xl">
-                    <div className="w-full h-full rounded-xl overflow-hidden bg-white dark:bg-zinc-900 relative flex items-center justify-center">
-                      {latestWinnerPrizeImage && !brokenImages[`winner_${latestWinner.prizeId}`] ? (
-                        <img
-                          src={latestWinnerPrizeImage}
-                          alt={latestWinner.prizeName}
-                          className="w-full h-full object-cover"
-                          referrerPolicy="no-referrer"
-                          onError={() =>
-                            setBrokenImages((prev) => ({
-                              ...prev,
-                              [`winner_${latestWinner.prizeId}`]: true,
-                            }))
-                          }
-                        />
-                      ) : (
-                        <div className="w-full h-full flex flex-col items-center justify-center bg-gradient-to-br from-amber-100 via-fuchsia-50 to-cyan-100 dark:from-violet-950 dark:to-zinc-900 p-3 text-center">
-                          <Gift className="w-10 h-10 text-fuchsia-500 dark:text-amber-400 mb-1" />
-                          <span className="text-[11px] font-bold text-zinc-700 dark:text-zinc-200 line-clamp-2">
-                            {latestWinner.prizeName}
-                          </span>
+                  {/* Top-left Prize Label */}
+                  <div className="absolute top-3 left-3 sm:top-4 sm:left-4 px-3 py-1.5 rounded-xl bg-black/65 backdrop-blur-md border border-amber-400/50 text-amber-300 text-xs font-extrabold flex items-center gap-1.5 shadow-lg">
+                    <Gift className="w-3.5 h-3.5" />
+                    <span>{t('ของรางวัล', 'Prize')}</span>
+                  </div>
+
+                  {/* Subtle bottom vignette so overlaid winner card pops cleanly */}
+                  <div className="pointer-events-none absolute inset-x-0 bottom-0 h-28 bg-gradient-to-t from-black/75 via-black/30 to-transparent" />
+
+                  {/* SMALLER WINNER PICTURE-IN-PICTURE OVERLAY AT BOTTOM CORNER */}
+                  <div className="absolute bottom-3 right-3 sm:bottom-4 sm:right-4 z-20 flex items-end gap-2.5 sm:gap-3 max-w-[calc(100%-1.5rem)] sm:max-w-[420px] rounded-2xl bg-[#12062c]/90 backdrop-blur-md border-2 border-cyan-300/80 p-2 sm:p-2.5 shadow-2xl">
+                    <div className="relative shrink-0">
+                      <div className="w-16 h-20 sm:w-24 sm:h-28 rounded-xl p-0.5 bg-gradient-to-tr from-fuchsia-500 via-amber-400 to-cyan-400 shadow-lg">
+                        <div className="w-full h-full rounded-[10px] overflow-hidden bg-zinc-900">
+                          {latestWinner.selfieUrl ? (
+                            <img
+                              src={latestWinner.selfieUrl}
+                              alt={latestWinner.winnerName}
+                              className="w-full h-full object-cover"
+                              referrerPolicy="no-referrer"
+                            />
+                          ) : (
+                            <div className="w-full h-full flex items-center justify-center text-[10px] text-white/60 text-center px-1">
+                              {t('ไม่มีรูป', 'No Photo')}
+                            </div>
+                          )}
                         </div>
-                      )}
-                      <div className="absolute inset-x-0 bottom-0 bg-gradient-to-t from-black/80 via-black/40 to-transparent py-1.5 px-2 text-center">
-                        <span className="text-[10px] font-extrabold text-amber-300 tracking-wide">
-                          {t('ของรางวัล', 'Prize')}
-                        </span>
+                      </div>
+                      <div className="absolute -top-2 -left-2 bg-gradient-to-tr from-fuchsia-500 to-rose-500 text-white p-1 rounded-lg shadow-md">
+                        <Trophy className="w-3 h-3 sm:w-3.5 sm:h-3.5" />
                       </div>
                     </div>
-                  </div>
-                  <div className="absolute -top-2.5 -right-2.5 bg-gradient-to-tr from-amber-400 to-orange-500 text-white p-1.5 rounded-xl shadow-lg">
-                    <Gift className="w-4 h-4" />
+
+                    <div className="min-w-0 text-left pr-1 pb-0.5">
+                      <div className="inline-flex items-center gap-1 text-[10px] font-black uppercase tracking-wider text-amber-300">
+                        <span>{t('ผู้โชคดี', 'WINNER')}</span>
+                        <span>·</span>
+                        <span className="font-mono">{latestWinner.employeeId}</span>
+                      </div>
+                      <h4 className="text-sm sm:text-lg font-black text-white leading-tight truncate mt-0.5">
+                        {latestWinner.winnerName}
+                      </h4>
+                      {latestWinner.nickname && (
+                        <p className="text-[11px] sm:text-xs font-bold text-amber-300 truncate">
+                          {t(`คุณ${latestWinner.nickname}`, latestWinner.nickname)}
+                        </p>
+                      )}
+                      <p className="text-[10px] sm:text-xs text-cyan-200 font-semibold truncate mt-0.5">
+                        {latestWinner.department}
+                      </p>
+                      <div className="mt-1.5 inline-flex items-center gap-1 px-2.5 py-0.5 rounded-lg bg-gradient-to-r from-fuchsia-500 via-orange-500 to-amber-400 text-white text-[10px] sm:text-xs font-extrabold shadow">
+                        <MapPin className="w-3 h-3 shrink-0" />
+                        <span className="truncate">{latestWinner.tableNumber}</span>
+                      </div>
+                    </div>
                   </div>
                 </div>
               </div>
 
-              <div className="text-center md:text-left flex-1 min-w-0">
-                <div className="text-xs font-mono text-fuchsia-600 dark:text-amber-300 font-extrabold mb-1">
-                  {latestWinner.employeeId}
+              {/* Stage-Readable Winner Summary Strip Below Hero */}
+              <div className="mt-4 rounded-2xl bg-gradient-to-r from-fuchsia-50 via-amber-50/70 to-cyan-50 dark:from-violet-950/80 dark:via-[#1b0c38] dark:to-cyan-950/60 border border-fuchsia-300/60 dark:border-fuchsia-500/35 px-4 py-3.5 flex flex-col sm:flex-row items-center justify-between gap-2 text-center sm:text-left">
+                <div className="min-w-0">
+                  <div className="text-xs font-mono font-extrabold text-fuchsia-600 dark:text-amber-300">
+                    {t('รหัสพนักงาน', 'ID')}: {latestWinner.employeeId} · {latestWinner.department}
+                  </div>
+                  <div className="text-lg sm:text-2xl font-black text-zinc-900 dark:text-white truncate">
+                    {latestWinner.winnerName}
+                    {latestWinner.nickname ? ` (${latestWinner.nickname})` : ''}
+                  </div>
                 </div>
-                <h4 className="text-2xl sm:text-3xl font-extrabold text-zinc-900 dark:text-white tracking-tight truncate">
-                  {latestWinner.winnerName}
-                </h4>
-                {latestWinner.nickname && (
-                  <p className="text-sm font-bold text-orange-600 dark:text-amber-300 mt-0.5">
-                    {t(`คุณ${latestWinner.nickname}`, latestWinner.nickname)}
-                  </p>
-                )}
-                <p className="text-xs text-zinc-700 dark:text-zinc-300 mt-1.5 font-medium">
-                  {t(`แผนก ${latestWinner.department}`, latestWinner.department)}
-                </p>
-
-                <div className="mt-4 inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-gradient-to-r from-fuchsia-500 via-orange-500 to-amber-400 text-white text-xs font-extrabold shadow-md">
-                  <MapPin className="w-3.5 h-3.5" />
+                <div className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-gradient-to-r from-fuchsia-500 via-orange-500 to-amber-400 text-white text-xs sm:text-sm font-extrabold shadow-md shrink-0">
+                  <MapPin className="w-4 h-4" />
                   <span>{latestWinner.tableNumber}</span>
                 </div>
               </div>

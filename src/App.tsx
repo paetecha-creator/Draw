@@ -13,7 +13,7 @@ import {
   PartyConfig,
   Prize,
 } from './types/party';
-import { FirestoreService, toSafeDocId } from './services/firestoreService';
+import { FirestoreService, toSafeDocId, toWinnerDocId } from './services/firestoreService';
 import { Navbar } from './components/Navbar';
 import { MobileBottomNav } from './components/MobileBottomNav';
 import { RegistrationForm } from './components/RegistrationForm';
@@ -23,6 +23,7 @@ import { AdminDashboard } from './components/AdminDashboard';
 import { VipDrawScreen } from './components/VipDrawScreen';
 import { CheckinDisplayScreen } from './components/CheckinDisplayScreen';
 import { AdminLoginModal } from './components/AdminLoginModal';
+import { WinnerAlertModal } from './components/WinnerAlertModal';
 import { soundFX } from './utils/audio';
 import { usePreferences } from './contexts/PreferencesContext';
 
@@ -97,6 +98,10 @@ export default function App() {
       window.location.hash === '#live'
     );
   });
+  const [myWinRecord, setMyWinRecord] = useState<LuckyDrawRecord | null>(null);
+  const [isWinnerAlertOpen, setIsWinnerAlertOpen] = useState(false);
+  const lastShownWinSigRef = useRef<string>('');
+  const lastPassVerifyAtRef = useRef<number>(0);
   const isVipDrawingRef = useRef(false);
 
   useEffect(() => {
@@ -189,7 +194,7 @@ export default function App() {
     };
   }, []);
 
-  // Keep personal pass synced with cached/live registrations without extra reads
+  // Keep personal pass synced with live registrations & verify against Firestore server on boot / admin reset
   useEffect(() => {
     const myId = FirestoreService.getMyRegistrationId();
     if (!myId) {
@@ -200,43 +205,136 @@ export default function App() {
     if (liveMatch) {
       setMyRegistration(liveMatch);
       FirestoreService.setMyRegistrationCached(liveMatch);
-      return;
-    }
-    if (!myRegistration) {
-      const cachedPass = FirestoreService.getMyRegistrationCached();
-      if (cachedPass && cachedPass.id === myId) {
-        setMyRegistration(cachedPass);
-      } else {
-        FirestoreService.fetchMyRegistrationById(myId).then((fetched) => {
-          if (fetched) setMyRegistration(fetched);
-        });
-      }
     }
   }, [registrations]);
 
-  // Core lightweight real-time subscription: ONLY config (1 doc) + local tab BroadcastChannel.
-  // Zero polling! Push-only updates exclusively when Firestore documents change.
+  // Verify local pass directly against Firestore server on initial load, config update, or returning to tab
+  useEffect(() => {
+    const verifyPassFromServer = (force = false) => {
+      const myId = FirestoreService.getMyRegistrationId();
+      if (!myId) return;
+      const now = Date.now();
+      if (!force && now - lastPassVerifyAtRef.current < 15000) return;
+      lastPassVerifyAtRef.current = now;
+
+      FirestoreService.verifyMyRegistrationExists(myId).then((res) => {
+        if (res.status === 'missing') {
+          setMyRegistration(null);
+          setMyWinRecord(null);
+          setIsWinnerAlertOpen(false);
+          lastShownWinSigRef.current = '';
+          setRegistrations((prev) => prev.filter((r) => r.id !== myId));
+          if (currentView !== 'admin' && currentView !== 'livedraw' && currentView !== 'vip') {
+            FirestoreService.clearLocalRegistrationsCache();
+            setRegistrations([]);
+          }
+          if (currentView === 'ticket') {
+            setCurrentView('register');
+          }
+        } else if (res.status === 'exists' && res.registration) {
+          setMyRegistration(res.registration);
+        }
+      });
+    };
+
+    verifyPassFromServer(true);
+
+    const handleVisibility = () => {
+      if (document.visibilityState === 'visible') {
+        verifyPassFromServer(false);
+      }
+    };
+    document.addEventListener('visibilitychange', handleVisibility);
+    return () => {
+      document.removeEventListener('visibilitychange', handleVisibility);
+    };
+  }, [config.updatedAt]);
+
+  // Browser-local cross-tab BroadcastChannel sync (0 Firestore reads)
   useEffect(() => {
     let isMounted = true;
-    const unsubs = [
-      FirestoreService.subscribeConfig((freshConfig) => {
+    const unsubLocal = FirestoreService.subscribeLocalSync((area) => {
+      if (!isMounted) return;
+      if (area === 'config' || area === 'all') setConfig(FirestoreService.getCachedConfig());
+      if (area === 'roster' || area === 'all') setRoster(FirestoreService.getCachedRoster());
+      if (area === 'prizes' || area === 'all') setPrizes(FirestoreService.getCachedPrizes());
+      if (area === 'registrations' || area === 'all') setRegistrations(FirestoreService.getCachedRegistrations());
+      if (area === 'winners' || area === 'all') setLuckyWinners(FirestoreService.getCachedLuckyWinners());
+    });
+    return () => {
+      isMounted = false;
+      unsubLocal();
+    };
+  }, []);
+
+  // Quota-safe Config Sync:
+  // - Operator & Stage views (admin / livedraw / vip / checkin) subscribe live via onSnapshot.
+  // - Attendee phones (register / ticket) fetch config ONCE on load instead of staying subscribed,
+  //   saving ~100,000+ Firestore reads when Admin presses stage buttons with 1,000 phones open!
+  useEffect(() => {
+    let isMounted = true;
+    const isRealtimeStageView =
+      currentView === 'admin' ||
+      currentView === 'livedraw' ||
+      currentView === 'vip' ||
+      currentView === 'checkin';
+
+    if (isRealtimeStageView) {
+      const unsubConfig = FirestoreService.subscribeConfig((freshConfig) => {
         if (isMounted) setConfig(freshConfig);
-      }),
-      FirestoreService.subscribeLocalSync((area) => {
-        if (!isMounted) return;
-        if (area === 'config' || area === 'all') setConfig(FirestoreService.getCachedConfig());
-        if (area === 'roster' || area === 'all') setRoster(FirestoreService.getCachedRoster());
-        if (area === 'prizes' || area === 'all') setPrizes(FirestoreService.getCachedPrizes());
-        if (area === 'registrations' || area === 'all') setRegistrations(FirestoreService.getCachedRegistrations());
-        if (area === 'winners' || area === 'all') setLuckyWinners(FirestoreService.getCachedLuckyWinners());
-      }),
-    ];
+      });
+      return () => {
+        isMounted = false;
+        unsubConfig();
+      };
+    }
+
+    FirestoreService.fetchConfig().then((freshConfig) => {
+      if (isMounted) setConfig(freshConfig);
+    });
 
     return () => {
       isMounted = false;
-      unsubs.forEach((unsub) => unsub());
     };
-  }, []);
+  }, [currentView]);
+
+  // Ultra-low-quota Personal Winner Alert Listener (1 single doc per attendee phone):
+  // Only the winning attendee's phone wakes up & pops up the celebratory screenshot-proof modal!
+  useEffect(() => {
+    const isAttendeeView = currentView === 'register' || currentView === 'ticket';
+    const empId = myRegistration?.employeeId?.trim().toUpperCase();
+
+    if (!isAttendeeView || !empId) {
+      if (!empId) {
+        setMyWinRecord(null);
+        setIsWinnerAlertOpen(false);
+        lastShownWinSigRef.current = '';
+      }
+      return;
+    }
+
+    let isMounted = true;
+    const unsubWin = FirestoreService.subscribeMyWin(empId, (record) => {
+      if (!isMounted) return;
+      if (record) {
+        setMyWinRecord(record);
+        const sig = `${record.id}|${record.prizeId}|${record.wonAt}`;
+        if (lastShownWinSigRef.current !== sig) {
+          lastShownWinSigRef.current = sig;
+          setIsWinnerAlertOpen(true);
+        }
+      } else {
+        setMyWinRecord(null);
+        setIsWinnerAlertOpen(false);
+        lastShownWinSigRef.current = '';
+      }
+    });
+
+    return () => {
+      isMounted = false;
+      unsubWin();
+    };
+  }, [currentView, myRegistration?.employeeId]);
 
   // View-scoped event-driven real-time subscriptions:
   // Regular attendees (register / ticket) NEVER subscribe to full collections — saving >99% Firestore free quota!
@@ -325,15 +423,11 @@ export default function App() {
   // Handlers writing directly to Firestore with instant optimistic local state updates
   const handleRegisterSuccess = async (newReg: AttendeeRegistration) => {
     const empIdUpper = newReg.employeeId.trim().toUpperCase();
-    const alreadyRegisteredLocal = registrations.some(
-      (r) => r.employeeId.trim().toUpperCase() === empIdUpper
-    );
-    if (alreadyRegisteredLocal) {
-      throw new Error('DUPLICATE_REGISTRATION');
-    }
 
-    // 1-doc server guard so 1,000 devices enforce 1-per-ID without subscribing to full collection
-    const remoteExisting = await FirestoreService.lookupRegistrationByEmployeeId(empIdUpper);
+    // Always verify against Firestore server (never block on stale localStorage registrations after an Admin reset)
+    const remoteExisting = await FirestoreService.lookupRegistrationByEmployeeId(empIdUpper, {
+      fromServer: true,
+    });
     if (remoteExisting) {
       throw new Error('DUPLICATE_REGISTRATION');
     }
@@ -395,22 +489,30 @@ export default function App() {
   };
 
   const handleAddLuckyWinner = async (newWinner: LuckyDrawRecord) => {
+    const normalizedWinner: LuckyDrawRecord = {
+      ...newWinner,
+      id: toWinnerDocId(newWinner.employeeId),
+    };
+
     // Hard guard against duplicate winner or over-drawing prize stock
     const alreadyWon = luckyWinners.some(
-      (w) => w.employeeId.trim().toUpperCase() === newWinner.employeeId.trim().toUpperCase()
+      (w) => w.employeeId.trim().toUpperCase() === normalizedWinner.employeeId.trim().toUpperCase()
     );
     if (alreadyWon) return;
 
-    const targetPrize = prizes.find((p) => p.id === newWinner.prizeId);
-    const drawnForPrize = luckyWinners.filter((w) => w.prizeId === newWinner.prizeId).length;
+    const targetPrize = prizes.find((p) => p.id === normalizedWinner.prizeId);
+    const drawnForPrize = luckyWinners.filter((w) => w.prizeId === normalizedWinner.prizeId).length;
     if (targetPrize && (targetPrize.remaining <= 0 || drawnForPrize >= targetPrize.quantity)) {
       return;
     }
 
-    setLuckyWinners((prev) => [newWinner, ...prev.filter((w) => w.id !== newWinner.id)]);
+    setLuckyWinners((prev) => [
+      normalizedWinner,
+      ...prev.filter((w) => w.id !== normalizedWinner.id),
+    ]);
     setPrizes((prev) =>
       prev.map((p) =>
-        p.id === newWinner.prizeId ? { ...p, remaining: Math.max(0, p.remaining - 1) } : p
+        p.id === normalizedWinner.prizeId ? { ...p, remaining: Math.max(0, p.remaining - 1) } : p
       )
     );
     setConfig((prev) => ({
@@ -422,7 +524,7 @@ export default function App() {
     }));
 
     try {
-      await FirestoreService.addLuckyWinner(newWinner, config);
+      await FirestoreService.addLuckyWinner(normalizedWinner, config);
     } catch (err) {
       console.warn('Add lucky winner sync warning:', err);
     }
@@ -541,7 +643,7 @@ export default function App() {
   const handleClearRegistrations = async () => {
     setRegistrations([]);
     try {
-      await FirestoreService.clearRegistrations();
+      await FirestoreService.clearRegistrations(config);
     } catch (err) {
       console.warn('Clear registrations sync warning:', err);
     }
@@ -566,7 +668,10 @@ export default function App() {
   ) => {
     setRegistrations([]);
     setLuckyWinners([]);
-    if (options?.clearRoster) setRoster([]);
+    if (options?.clearRoster) {
+      setRoster([]);
+      setLiveRosterCount(0);
+    }
     if (options?.clearPrizes) {
       setPrizes([]);
     } else {
@@ -630,7 +735,7 @@ export default function App() {
       }
 
       const winnerRecord: LuckyDrawRecord = {
-        id: `WIN-${Date.now()}-${Math.floor(Math.random() * 1000)}`,
+        id: toWinnerDocId(winnerAttendee.employeeId),
         prizeId: targetPrize.id,
         prizeName: targetPrize.name,
         prizeTier: targetPrize.tier,
@@ -750,6 +855,8 @@ export default function App() {
                   <TicketPass
                     registration={myRegistration}
                     config={config}
+                    myWinRecord={myWinRecord}
+                    onOpenWinProof={() => setIsWinnerAlertOpen(true)}
                     onRegisterAnother={() => setCurrentView('register')}
                   />
                 ) : (
@@ -907,6 +1014,14 @@ export default function App() {
         isOpen={isAdminLoginModalOpen}
         onClose={() => setIsAdminLoginModalOpen(false)}
         onSuccess={handleAdminLoginSuccess}
+      />
+
+      {/* Celebratory Winner-Only Mobile Alert Modal (Screenshot Proof) */}
+      <WinnerAlertModal
+        isOpen={isWinnerAlertOpen && (currentView === 'register' || currentView === 'ticket')}
+        winner={myWinRecord}
+        config={config}
+        onClose={() => setIsWinnerAlertOpen(false)}
       />
     </div>
   );

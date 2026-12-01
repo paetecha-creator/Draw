@@ -83,4 +83,5 @@ export interface PartyConfig {
   claimCountdownWinnerId?: string; // Winner record ID currently being timed
   claimCountdownPrizeId?: string; // Prize ID for the active countdown round
   hasFloorPlan?: boolean; // Whether Admin has uploaded a banquet table floor plan
+  updatedAt?: string; // ISO timestamp updated on config/reset changes
 }

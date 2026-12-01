@@ -1,7 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import confetti from 'canvas-confetti';
-import { Sparkles, MapPin, Calendar, CheckCircle2, QrCode, Share2, Phone, Map as MapIcon } from 'lucide-react';
-import { AttendeeRegistration, PartyConfig } from '../types/party';
+import { Sparkles, MapPin, Calendar, CheckCircle2, QrCode, Share2, Phone, Map as MapIcon, Trophy, Camera } from 'lucide-react';
+import { AttendeeRegistration, LuckyDrawRecord, PartyConfig } from '../types/party';
 import { soundFX } from '../utils/audio';
 import { usePreferences } from '../contexts/PreferencesContext';
 import { PartyDialogModal, PartyDialogState } from './PartyDialogModal';
@@ -10,12 +10,16 @@ import { TableFloorPlanModal } from './TableFloorPlanModal';
 interface TicketPassProps {
   registration: AttendeeRegistration;
   config: PartyConfig;
+  myWinRecord?: LuckyDrawRecord | null;
+  onOpenWinProof?: () => void;
   onRegisterAnother: () => void;
 }
 
 export const TicketPass: React.FC<TicketPassProps> = ({
   registration,
   config,
+  myWinRecord,
+  onOpenWinProof,
   onRegisterAnother,
 }) => {
   const { t } = usePreferences();
@@ -53,6 +57,37 @@ export const TicketPass: React.FC<TicketPassProps> = ({
           {t('กรุณาแสดงบัตรนี้ ณ จุดต้อนรับและประจำโต๊ะเลี้ยง', 'Please present this pass at reception and your assigned table')}
         </p>
       </div>
+
+      {/* Winner Trophy Reopen Banner (shown ONLY on the winning attendee's pass) */}
+      {myWinRecord && (
+        <button
+          type="button"
+          onClick={() => {
+            soundFX.playClick();
+            onOpenWinProof?.();
+          }}
+          className="w-full mb-4 rounded-2xl bg-gradient-to-r from-amber-500 via-orange-500 to-fuchsia-600 p-[2px] shadow-xl shadow-amber-500/25 transition active:scale-[0.98] cursor-pointer text-left"
+        >
+          <div className="rounded-[14px] bg-gradient-to-r from-amber-50 via-white to-rose-50 dark:from-[#241042] dark:via-[#1a0b33] dark:to-[#240d33] px-4 py-3 flex items-center gap-3">
+            <div className="w-11 h-11 rounded-xl bg-gradient-to-br from-amber-400 to-orange-500 text-white flex items-center justify-center shrink-0 shadow-md">
+              <Trophy className="w-6 h-6" />
+            </div>
+            <div className="min-w-0 flex-1">
+              <div className="text-[11px] font-black text-amber-700 dark:text-amber-300 uppercase tracking-wide flex items-center gap-1">
+                <Sparkles className="w-3 h-3 shrink-0" />
+                <span>{t('ยินดีด้วย! คุณได้รับรางวัล', 'CONGRATULATIONS! YOU WON')}</span>
+              </div>
+              <div className="text-sm font-extrabold text-slate-900 dark:text-white truncate">
+                {myWinRecord.prizeName}
+              </div>
+              <div className="text-[11px] font-semibold text-fuchsia-700 dark:text-cyan-300 inline-flex items-center gap-1 mt-0.5">
+                <Camera className="w-3 h-3 shrink-0" />
+                <span>{t('แตะเพื่อเปิดหน้าจอหลักฐานสำหรับแคปหน้าจอ', 'Tap to open screenshot proof card')}</span>
+              </div>
+            </div>
+          </div>
+        </button>
+      )}
 
       {/* Main Digital Ticket Badge */}
       <div className="w-full relative rounded-3xl bg-white/95 dark:bg-[#140a2b]/95 border-2 border-fuchsia-400/60 dark:border-fuchsia-500/40 shadow-2xl shadow-fuchsia-500/15 overflow-hidden">

@@ -65,6 +65,7 @@ import { PrizeManagerModal } from './PrizeManagerModal';
 import { NumpadPinModal } from './NumpadPinModal';
 import { PartyDialogModal, PartyDialogState, PartyDialogVariant } from './PartyDialogModal';
 import { FloorPlanEditor } from './FloorPlanEditor';
+import { toWinnerDocId } from '../services/firestoreService';
 import { usePreferences } from '../contexts/PreferencesContext';
 
 interface AdminDashboardProps {
@@ -899,7 +900,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
         const winnerAttendee = candidatePool[finalWinnerIndex];
 
         const winnerRecord: LuckyDrawRecord = {
-          id: `WIN-${Date.now()}-${Math.floor(Math.random() * 1000)}`,
+          id: toWinnerDocId(winnerAttendee.employeeId),
           prizeId: targetPrize.id,
           prizeName: targetPrize.name,
           prizeTier: targetPrize.tier,

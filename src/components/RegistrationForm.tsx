@@ -28,9 +28,7 @@ export const RegistrationForm: React.FC<RegistrationFormProps> = ({
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [matchedEmployee, setMatchedEmployee] = useState<EmployeeRoster | null>(null);
   const [remoteDuplicate, setRemoteDuplicate] = useState<AttendeeRegistration | null>(null);
-  const lookupCacheRef = useRef<
-    Map<string, { roster: EmployeeRoster | null; registration: AttendeeRegistration | null }>
-  >(new Map());
+  const rosterLookupCacheRef = useRef<Map<string, EmployeeRoster | null>>(new Map());
   const [dialog, setDialog] = useState<PartyDialogState>({
     isOpen: false,
     mode: 'alert',
@@ -39,19 +37,22 @@ export const RegistrationForm: React.FC<RegistrationFormProps> = ({
     message: '',
   });
 
+  // Reset server duplicate notice whenever config updates (e.g. Admin reset registrations)
+  useEffect(() => {
+    setRemoteDuplicate(null);
+  }, [config.updatedAt]);
+
+  // Only treat server-verified remoteDuplicate as duplicate (never stale localStorage registrations)
   const duplicateRegistration = useMemo(() => {
     const trimmed = employeeId.trim().toUpperCase();
     if (!trimmed) return null;
-    const localDup =
-      registrations.find((r) => r.employeeId.trim().toUpperCase() === trimmed) || null;
-    if (localDup) return localDup;
     if (remoteDuplicate && remoteDuplicate.employeeId.trim().toUpperCase() === trimmed) {
       return remoteDuplicate;
     }
     return null;
-  }, [employeeId, registrations, remoteDuplicate]);
+  }, [employeeId, remoteDuplicate]);
 
-  // Low-quota single-document lookup (max 2 reads per unique Employee ID after user pauses typing)
+  // Low-quota single-document server lookup (always checks fresh Firestore server for registration status)
   useEffect(() => {
     const trimmed = employeeId.trim().toUpperCase();
     if (trimmed.length < 2) {
@@ -59,32 +60,37 @@ export const RegistrationForm: React.FC<RegistrationFormProps> = ({
       return;
     }
 
-    const cached = lookupCacheRef.current.get(trimmed);
-    if (cached) {
-      if (cached.roster) setMatchedEmployee(cached.roster);
-      setRemoteDuplicate(cached.registration);
-      return;
+    const cachedRoster = rosterLookupCacheRef.current.get(trimmed);
+    if (cachedRoster !== undefined && cachedRoster) {
+      setMatchedEmployee(cachedRoster);
     }
 
     let cancelled = false;
     const timer = setTimeout(async () => {
+      const rosterPromise =
+        cachedRoster !== undefined
+          ? Promise.resolve(cachedRoster)
+          : FirestoreService.lookupRosterByEmployeeId(trimmed);
+
       const [remoteEmp, remoteReg] = await Promise.all([
-        FirestoreService.lookupRosterByEmployeeId(trimmed),
-        FirestoreService.lookupRegistrationByEmployeeId(trimmed),
+        rosterPromise,
+        FirestoreService.lookupRegistrationByEmployeeId(trimmed, { fromServer: true }),
       ]);
       if (cancelled) return;
-      lookupCacheRef.current.set(trimmed, { roster: remoteEmp, registration: remoteReg });
+      if (cachedRoster === undefined) {
+        rosterLookupCacheRef.current.set(trimmed, remoteEmp);
+      }
       if (remoteEmp) {
         setMatchedEmployee(remoteEmp);
       }
       setRemoteDuplicate(remoteReg);
-    }, 500);
+    }, 450);
 
     return () => {
       cancelled = true;
       clearTimeout(timer);
     };
-  }, [employeeId]);
+  }, [employeeId, config.updatedAt]);
 
   if (!config.isRegistrationOpen) {
     return (
@@ -132,29 +138,27 @@ export const RegistrationForm: React.FC<RegistrationFormProps> = ({
       return;
     }
 
-    const existingLocalReg = registrations.find(
-      (r) => r.employeeId.trim().toUpperCase() === trimmedId
-    );
-    const cachedLookup = lookupCacheRef.current.get(trimmedId);
-    let existingReg = existingLocalReg || cachedLookup?.registration || null;
+    const cachedRoster = rosterLookupCacheRef.current.get(trimmedId);
     let latestRosterMatch =
-      cachedLookup?.roster ||
+      (cachedRoster !== undefined ? cachedRoster : null) ||
       matchedEmployee ||
       roster.find((emp) => emp.id.toUpperCase() === trimmedId) ||
       null;
 
-    if (!existingReg && !cachedLookup) {
-      setIsSubmitting(true);
-      const [remoteEmp, remoteReg] = await Promise.all([
-        FirestoreService.lookupRosterByEmployeeId(trimmedId),
-        FirestoreService.lookupRegistrationByEmployeeId(trimmedId),
-      ]);
-      lookupCacheRef.current.set(trimmedId, { roster: remoteEmp, registration: remoteReg });
-      if (remoteEmp) latestRosterMatch = remoteEmp;
-      existingReg = remoteReg;
-      if (remoteReg) setRemoteDuplicate(remoteReg);
-      setIsSubmitting(false);
+    // Always verify live against Firestore server on submit so reset devices can immediately re-register
+    setIsSubmitting(true);
+    const [remoteEmp, existingReg] = await Promise.all([
+      cachedRoster !== undefined
+        ? Promise.resolve(cachedRoster)
+        : FirestoreService.lookupRosterByEmployeeId(trimmedId),
+      FirestoreService.lookupRegistrationByEmployeeId(trimmedId, { fromServer: true }),
+    ]);
+    if (cachedRoster === undefined) {
+      rosterLookupCacheRef.current.set(trimmedId, remoteEmp);
     }
+    if (remoteEmp) latestRosterMatch = remoteEmp;
+    setRemoteDuplicate(existingReg);
+    setIsSubmitting(false);
 
     if (existingReg) {
       soundFX.playClick();

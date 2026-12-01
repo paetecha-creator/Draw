@@ -4,6 +4,7 @@ import {
   doc,
   getCountFromServer,
   getDoc,
+  getDocFromServer,
   getDocs,
   limit,
   onSnapshot,
@@ -109,6 +110,10 @@ export function toSafeDocId(prefix: string, raw: string): string {
   const needsHash = !/^[A-Za-z0-9_\-]+$/.test(raw.trim());
   const full = needsHash ? `${base}_${hash.toString(36)}` : base;
   return full.slice(0, 120).replace(/[^A-Za-z0-9_\-]/g, '_');
+}
+
+export function toWinnerDocId(employeeId: string): string {
+  return toSafeDocId('WIN_', employeeId.trim().toUpperCase());
 }
 
 let syncChannel: BroadcastChannel | null = null;
@@ -283,9 +288,14 @@ export const FirestoreService = {
 
   getCachedRoster(): EmployeeRoster[] {
     const cached = readCache<EmployeeRoster[]>(CACHE_KEYS.ROSTER);
-    if (Array.isArray(cached) && cached.length > 0) {
+    if (Array.isArray(cached)) {
+      // Respect intentionally cleared empty roster ([]) instead of resurrecting 764 initial employees
+      if (cached.length === 0) {
+        return [];
+      }
       // Auto-upgrade if cached roster still holds old EMP-1001 placeholder
-      const hasLegacyPlaceholder = cached.some((r) => r.id === 'EMP-1001') && !cached.some((r) => r.id === '7473');
+      const hasLegacyPlaceholder =
+        cached.some((r) => r.id === 'EMP-1001') && !cached.some((r) => r.id === '7473');
       if (!hasLegacyPlaceholder) {
         return cached;
       }
@@ -296,7 +306,7 @@ export const FirestoreService = {
 
   getCachedPrizes(): Prize[] {
     const cached = readCache<Prize[]>(CACHE_KEYS.PRIZES);
-    if (Array.isArray(cached) && cached.length > 0) return cached;
+    if (Array.isArray(cached)) return cached;
     return INITIAL_PRIZES;
   },
 
@@ -343,6 +353,10 @@ export const FirestoreService = {
     }
   },
 
+  clearLocalRegistrationsCache() {
+    writeCache(CACHE_KEYS.REGISTRATIONS, []);
+  },
+
   async lookupRosterByEmployeeId(employeeId: string): Promise<EmployeeRoster | null> {
     const trimmed = employeeId.trim().toUpperCase();
     if (!trimmed) return null;
@@ -362,18 +376,30 @@ export const FirestoreService = {
     }
   },
 
-  async lookupRegistrationByEmployeeId(employeeId: string): Promise<AttendeeRegistration | null> {
+  async lookupRegistrationByEmployeeId(
+    employeeId: string,
+    options: { fromServer?: boolean } = { fromServer: true }
+  ): Promise<AttendeeRegistration | null> {
     const trimmed = employeeId.trim().toUpperCase();
     if (!trimmed) return null;
+    const docId = toSafeDocId('REG_', trimmed);
+    const ref = doc(db, COLLECTIONS.REGISTRATIONS, docId);
     try {
-      const docId = toSafeDocId('REG_', trimmed);
-      const snap = await getDoc(doc(db, COLLECTIONS.REGISTRATIONS, docId));
+      const snap = options.fromServer ? await getDocFromServer(ref) : await getDoc(ref);
       if (snap.exists()) {
         return snap.data() as AttendeeRegistration;
       }
       return null;
     } catch (error) {
-      if (isOfflineOrNetworkError(error)) return null;
+      if (isOfflineOrNetworkError(error)) {
+        // Fallback to local Firestore cache only when genuinely offline
+        try {
+          const cachedSnap = await getDoc(ref);
+          return cachedSnap.exists() ? (cachedSnap.data() as AttendeeRegistration) : null;
+        } catch {
+          return null;
+        }
+      }
       if (isPermissionError(error)) {
         handleFirestoreError(error, OperationType.GET, `${COLLECTIONS.REGISTRATIONS}/REG_${trimmed}`);
       }
@@ -381,18 +407,55 @@ export const FirestoreService = {
     }
   },
 
+  async verifyMyRegistrationExists(
+    docId: string
+  ): Promise<{ status: 'exists' | 'missing' | 'offline'; registration: AttendeeRegistration | null }> {
+    const safeId = docId.trim();
+    if (!safeId) return { status: 'missing', registration: null };
+    const ref = doc(db, COLLECTIONS.REGISTRATIONS, safeId);
+    try {
+      const snap = await getDocFromServer(ref);
+      if (snap.exists()) {
+        const reg = snap.data() as AttendeeRegistration;
+        this.setMyRegistrationCached(reg);
+        return { status: 'exists', registration: reg };
+      }
+      // Registration was deleted/reset by admin on server — purge stale local pass & local cache
+      this.clearMyRegistrationId();
+      const remainingLocal = this.getCachedRegistrations().filter((r) => r.id !== safeId);
+      writeCache(CACHE_KEYS.REGISTRATIONS, remainingLocal);
+      return { status: 'missing', registration: null };
+    } catch (error) {
+      if (isOfflineOrNetworkError(error)) {
+        return { status: 'offline', registration: this.getMyRegistrationCached() };
+      }
+      return { status: 'offline', registration: this.getMyRegistrationCached() };
+    }
+  },
+
   async fetchMyRegistrationById(docId: string): Promise<AttendeeRegistration | null> {
     const safeId = docId.trim();
     if (!safeId) return null;
     try {
-      const snap = await getDoc(doc(db, COLLECTIONS.REGISTRATIONS, safeId));
+      const snap = await getDocFromServer(doc(db, COLLECTIONS.REGISTRATIONS, safeId));
       if (snap.exists()) {
         const reg = snap.data() as AttendeeRegistration;
         this.setMyRegistrationCached(reg);
         return reg;
       }
+      this.clearMyRegistrationId();
       return null;
     } catch {
+      try {
+        const fallbackSnap = await getDoc(doc(db, COLLECTIONS.REGISTRATIONS, safeId));
+        if (fallbackSnap.exists()) {
+          const reg = fallbackSnap.data() as AttendeeRegistration;
+          this.setMyRegistrationCached(reg);
+          return reg;
+        }
+      } catch {
+        // ignore
+      }
       return null;
     }
   },
@@ -595,33 +658,19 @@ export const FirestoreService = {
           return;
         }
 
-        // Config already exists — verify roster isn't stuck on old 15-row demo data (EMP-1001..1015) or empty
-        const [firstSheetSnap, legacyDemoSnap, anyRosterSnap, anyPrizeSnap] = await Promise.all([
+        // Config already exists — only upgrade if still stuck on old 15-row demo data (EMP-1001..1015).
+        // NEVER re-seed an intentionally cleared roster or prize list once the database has been seeded!
+        const [firstSheetSnap, legacyDemoSnap] = await Promise.all([
           getDoc(doc(db, COLLECTIONS.ROSTER, '7473')),
           getDoc(doc(db, COLLECTIONS.ROSTER, 'EMP-1001')),
-          getDocs(query(collection(db, COLLECTIONS.ROSTER), limit(1))),
-          getDocs(query(collection(db, COLLECTIONS.PRIZES), limit(1))),
         ]);
 
         const ops: Array<(batch: WriteBatch) => void> = [];
-
-        if (anyPrizeSnap.empty) {
-          INITIAL_PRIZES.forEach((prize, idx) => {
-            const docId = toSafeDocId('', prize.id);
-            ops.push((batch) =>
-              batch.set(doc(db, COLLECTIONS.PRIZES, docId), sanitizePrizePayload(prize, idx))
-            );
-          });
-        }
-
         const shouldUpgradeFromLegacy = !firstSheetSnap.exists() && legacyDemoSnap.exists();
-        const isRosterEmpty = anyRosterSnap.empty;
 
-        if (shouldUpgradeFromLegacy || isRosterEmpty) {
-          if (shouldUpgradeFromLegacy) {
-            for (let n = 1001; n <= 1015; n++) {
-              ops.push((batch) => batch.delete(doc(db, COLLECTIONS.ROSTER, `EMP-${n}`)));
-            }
+        if (shouldUpgradeFromLegacy) {
+          for (let n = 1001; n <= 1015; n++) {
+            ops.push((batch) => batch.delete(doc(db, COLLECTIONS.ROSTER, `EMP-${n}`)));
           }
           INITIAL_ROSTER.forEach((emp) => {
             const docId = toSafeDocId('', emp.id);
@@ -651,6 +700,32 @@ export const FirestoreService = {
       await seedPromise;
     } finally {
       seedPromise = null;
+    }
+  },
+
+  async fetchConfig(): Promise<PartyConfig> {
+    const ref = doc(db, COLLECTIONS.CONFIG, CONFIG_DOC_ID);
+    try {
+      const snap = await getDocFromServer(ref);
+      if (snap.exists()) {
+        const raw = snap.data() as PartyConfig;
+        const merged: PartyConfig = {
+          ...DEFAULT_PARTY_CONFIG,
+          ...raw,
+          blockedGroups: Array.isArray(raw.blockedGroups) ? raw.blockedGroups : [],
+        };
+        writeCache(CACHE_KEYS.CONFIG, merged);
+        return merged;
+      }
+      return DEFAULT_PARTY_CONFIG;
+    } catch (error) {
+      if (isOfflineOrNetworkError(error)) {
+        return this.getCachedConfig();
+      }
+      if (isPermissionError(error)) {
+        handleFirestoreError(error, OperationType.GET, `${COLLECTIONS.CONFIG}/${CONFIG_DOC_ID}`);
+      }
+      return this.getCachedConfig();
     }
   },
 
@@ -826,6 +901,53 @@ export const FirestoreService = {
     );
   },
 
+  /**
+   * Ultra-low-quota personal winner listener (1 single document per employee phone).
+   * - Initial attach: 1 read per phone.
+   * - When ANY other employee wins: 0 reads on this phone.
+   * - When THIS employee wins: 1 read, instant push notification!
+   */
+  subscribeMyWin(
+    employeeId: string,
+    onWin: (record: LuckyDrawRecord | null) => void
+  ): Unsubscribe {
+    const trimmed = employeeId.trim().toUpperCase();
+    if (!trimmed) return () => {};
+    const winnerDocId = toWinnerDocId(trimmed);
+    const ref = doc(db, COLLECTIONS.LUCKY_WINNERS, winnerDocId);
+    let lastSignature = '';
+
+    return onSnapshot(
+      ref,
+      (snap) => {
+        if (snap.exists()) {
+          const data = snap.data() as LuckyDrawRecord;
+          const sig = `${data.id}|${data.prizeId}|${data.wonAt}`;
+          if (sig === lastSignature) return;
+          lastSignature = sig;
+          onWin(data);
+        } else if (!snap.metadata.fromCache) {
+          if (lastSignature === 'NONE') return;
+          lastSignature = 'NONE';
+          onWin(null);
+        }
+      },
+      (error) => {
+        if (isOfflineOrNetworkError(error)) {
+          return;
+        }
+        if (isPermissionError(error)) {
+          handleFirestoreError(
+            error,
+            OperationType.GET,
+            `${COLLECTIONS.LUCKY_WINNERS}/${winnerDocId}`
+          );
+        }
+        console.warn('Personal winner listener warning:', error);
+      }
+    );
+  },
+
   async setConfig(config: PartyConfig): Promise<void> {
     writeCache(CACHE_KEYS.CONFIG, config);
     emitLocalSync('config');
@@ -952,7 +1074,7 @@ export const FirestoreService = {
   },
 
   async addLuckyWinner(record: LuckyDrawRecord, currentConfig: PartyConfig): Promise<void> {
-    const winnerId = toSafeDocId('', record.id);
+    const winnerId = toWinnerDocId(record.employeeId);
     const prizeId = toSafeDocId('', record.prizeId);
     const winnerRef = doc(db, COLLECTIONS.LUCKY_WINNERS, winnerId);
     const prizeRef = doc(db, COLLECTIONS.PRIZES, prizeId);
@@ -1347,13 +1469,16 @@ export const FirestoreService = {
     }
   },
 
-  async clearRegistrations(): Promise<void> {
+  async clearRegistrations(currentConfig?: PartyConfig): Promise<void> {
     writeCache(CACHE_KEYS.REGISTRATIONS, []);
     this.clearMyRegistrationId();
     emitLocalSync('registrations');
 
     try {
       await commitBatchedDeletes(COLLECTIONS.REGISTRATIONS);
+      // Bump config.updatedAt so open attendee phones immediately re-verify & purge stale local passes
+      const configToTouch = currentConfig || this.getCachedConfig();
+      await this.setConfig(configToTouch);
     } catch (error) {
       if (isOfflineOrNetworkError(error)) {
         console.warn('Clear registrations cached locally (Firestore offline).');
