@@ -44,6 +44,7 @@ import {
   Ban,
   QrCode,
   Database,
+  Mic,
 } from 'lucide-react';
 import {
   AttendeeRegistration,
@@ -90,6 +91,7 @@ interface AdminDashboardProps {
   onStartNewParty?: (newConfig?: Partial<PartyConfig>, options?: { clearRoster?: boolean; clearPrizes?: boolean }) => void;
   onLogout: () => void;
   onOpenVipView?: () => void;
+  onOpenMcView?: () => void;
   onOpenLiveView?: () => void;
   onOpenCheckinDisplay?: () => void;
   onSwitchToUserView?: () => void;
@@ -114,6 +116,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
   onStartNewParty,
   onLogout,
   onOpenVipView,
+  onOpenMcView,
   onOpenLiveView,
   onOpenCheckinDisplay,
   onSwitchToUserView,
@@ -196,6 +199,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
   const [regBackupNotice, setRegBackupNotice] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
   const [copyLinkNotice, setCopyLinkNotice] = useState(false);
   const [copyLiveLinkNotice, setCopyLiveLinkNotice] = useState(false);
+  const [copyMcLinkNotice, setCopyMcLinkNotice] = useState(false);
   const [brokenImages, setBrokenImages] = useState<Record<string, boolean>>({});
 
   // Prize Modal Management state
@@ -788,6 +792,21 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
     soundFX.playClick();
     setCopyLiveLinkNotice(true);
     setTimeout(() => setCopyLiveLinkNotice(false), 3000);
+  };
+
+  const getMcShareUrl = () => {
+    const base = window.location.origin + window.location.pathname;
+    return `${base}?mc=1`;
+  };
+
+  const handleCopyMcLink = () => {
+    const url = getMcShareUrl();
+    if (navigator.clipboard) {
+      navigator.clipboard.writeText(url).catch(() => {});
+    }
+    soundFX.playClick();
+    setCopyMcLinkNotice(true);
+    setTimeout(() => setCopyMcLinkNotice(false), 3000);
   };
 
   const getTrueRemaining = (prize: Prize | undefined | null): number => {
@@ -1386,6 +1405,41 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
               </>
             )}
           </button>
+
+          <button
+            type="button"
+            onClick={handleCopyMcLink}
+            className="min-h-[42px] px-3.5 py-2 rounded-xl bg-sky-50 dark:bg-sky-500/15 hover:bg-sky-100 dark:hover:bg-sky-500/25 text-sky-800 dark:text-sky-200 border border-sky-300 dark:border-sky-400/40 font-bold text-xs flex items-center gap-1.5 transition cursor-pointer active:scale-95"
+            title={t('คัดลอกลิ้งก์รีโมทสำหรับพิธีกรใช้งานบนมือถือ', 'Copy dedicated mobile stage remote link for MC')}
+          >
+            {copyMcLinkNotice ? (
+              <>
+                <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" />
+                <span className="text-emerald-700 dark:text-emerald-300">
+                  {t('คัดลอกลิ้งก์พิธีกรแล้ว!', 'MC Link Copied!')}
+                </span>
+              </>
+            ) : (
+              <>
+                <Mic className="w-3.5 h-3.5" />
+                <span>{t('คัดลอกลิ้งก์พิธีกร (MC)', 'Copy MC Link')}</span>
+              </>
+            )}
+          </button>
+
+          {onOpenMcView && (
+            <button
+              type="button"
+              onClick={() => {
+                soundFX.playClick();
+                onOpenMcView();
+              }}
+              className="min-h-[42px] px-3.5 py-2 rounded-xl bg-slate-900 dark:bg-sky-500 hover:bg-slate-800 dark:hover:bg-sky-400 text-white font-bold text-xs flex items-center gap-1.5 shadow-sm transition cursor-pointer"
+            >
+              <Mic className="w-3.5 h-3.5" />
+              <span>{t('เปิดหน้าพิธีกร', 'MC Screen')}</span>
+            </button>
+          )}
 
           {onOpenVipView && (
             <button

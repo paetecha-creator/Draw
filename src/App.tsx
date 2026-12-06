@@ -22,6 +22,7 @@ import { LiveDrawFeed } from './components/LiveDrawFeed';
 import { AdminDashboard } from './components/AdminDashboard';
 import { VipDrawScreen } from './components/VipDrawScreen';
 import { CheckinDisplayScreen } from './components/CheckinDisplayScreen';
+import { McControlScreen } from './components/McControlScreen';
 import { AdminLoginModal } from './components/AdminLoginModal';
 import { WinnerAlertModal } from './components/WinnerAlertModal';
 import { soundFX } from './utils/audio';
@@ -47,10 +48,13 @@ export default function App() {
     throw asyncError;
   }
 
-  // Navigation View State (Supports ?vip=1/#vip, ?live=1/#live, and ?checkin=1/#checkin for Entrance Display)
-  const [currentView, setCurrentView] = useState<'register' | 'ticket' | 'livedraw' | 'admin' | 'vip' | 'checkin'>(() => {
+  // Navigation View State (Supports ?vip=1/#vip, ?live=1/#live, ?checkin=1/#checkin, and ?mc=1/#mc for MC Mobile Control)
+  const [currentView, setCurrentView] = useState<'register' | 'ticket' | 'livedraw' | 'admin' | 'vip' | 'checkin' | 'mc'>(() => {
     if (typeof window !== 'undefined') {
       const searchParams = new URLSearchParams(window.location.search);
+      if (searchParams.get('mc') === '1' || searchParams.get('mc') === 'true' || window.location.hash === '#mc') {
+        return 'mc';
+      }
       if (searchParams.get('vip') === '1' || searchParams.get('vip') === 'true' || window.location.hash === '#vip') {
         return 'vip';
       }
@@ -224,7 +228,12 @@ export default function App() {
           setIsWinnerAlertOpen(false);
           lastShownWinSigRef.current = '';
           setRegistrations((prev) => prev.filter((r) => r.id !== myId));
-          if (currentView !== 'admin' && currentView !== 'livedraw' && currentView !== 'vip') {
+          if (
+            currentView !== 'admin' &&
+            currentView !== 'livedraw' &&
+            currentView !== 'vip' &&
+            currentView !== 'mc'
+          ) {
             FirestoreService.clearLocalRegistrationsCache();
             setRegistrations([]);
           }
@@ -277,7 +286,8 @@ export default function App() {
       currentView === 'admin' ||
       currentView === 'livedraw' ||
       currentView === 'vip' ||
-      currentView === 'checkin';
+      currentView === 'checkin' ||
+      currentView === 'mc';
 
     if (isRealtimeStageView) {
       const unsubConfig = FirestoreService.subscribeConfig((freshConfig) => {
@@ -341,7 +351,10 @@ export default function App() {
   // Admin, LIVE stage projector, and VIP remote use native onSnapshot push updates (only when data changes).
   useEffect(() => {
     const needsLiveCollections =
-      currentView === 'admin' || currentView === 'livedraw' || currentView === 'vip';
+      currentView === 'admin' ||
+      currentView === 'livedraw' ||
+      currentView === 'vip' ||
+      currentView === 'mc';
 
     if (!needsLiveCollections) {
       return;
@@ -360,8 +373,8 @@ export default function App() {
       }),
     ];
 
-    // Subscribe to full roster only in Admin & VIP; on LIVE projector use a 1-read count query
-    if (currentView === 'admin' || currentView === 'vip') {
+    // Subscribe to full roster only in Admin, VIP, & MC; on LIVE projector use a 1-read count query
+    if (currentView === 'admin' || currentView === 'vip' || currentView === 'mc') {
       unsubs.push(
         FirestoreService.subscribeRoster((freshRoster) => {
           if (isMounted) {
@@ -773,7 +786,23 @@ export default function App() {
 
   const hideNavigationChrome =
     (currentView === 'checkin' && isCheckinFullscreen) ||
-    (currentView === 'livedraw' && isLiveFullscreen);
+    (currentView === 'livedraw' && isLiveFullscreen) ||
+    currentView === 'mc';
+
+  if (currentView === 'mc') {
+    return (
+      <McControlScreen
+        config={config}
+        prizes={prizes}
+        luckyWinners={luckyWinners}
+        eligibleCandidates={eligibleCandidates}
+        isAdminLoggedIn={isAdminLoggedIn}
+        onUpdateConfig={handleUpdateConfig}
+        onForfeitAndBlockWinner={handleForfeitAndBlockWinner}
+        onBackToAdmin={() => setCurrentView('admin')}
+      />
+    );
+  }
 
   return (
     <div
@@ -949,6 +978,7 @@ export default function App() {
                     onStartNewParty={handleStartNewParty}
                     onLogout={handleAdminLogout}
                     onOpenVipView={() => setCurrentView('vip')}
+                    onOpenMcView={() => setCurrentView('mc')}
                     onOpenLiveView={() => setCurrentView('livedraw')}
                     onOpenCheckinDisplay={() => setCurrentView('checkin')}
                     onSwitchToUserView={() => setCurrentView(myRegistration ? 'ticket' : 'register')}

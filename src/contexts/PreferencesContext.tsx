@@ -13,7 +13,7 @@ interface PreferencesContextValue {
   t: (th: string, en: string) => string;
 }
 
-const THEME_STORAGE_KEY = 'party_theme_v1';
+const THEME_STORAGE_KEY = 'party_theme_v2';
 const LANG_STORAGE_KEY = 'party_lang_v1';
 
 const PreferencesContext = createContext<PreferencesContextValue | null>(null);
@@ -24,7 +24,7 @@ export const PreferencesProvider: React.FC<{ children: React.ReactNode }> = ({ c
       const saved = localStorage.getItem(THEME_STORAGE_KEY);
       if (saved === 'light' || saved === 'dark') return saved;
     }
-    return 'dark';
+    return 'light';
   });
 
   const [lang, setLangState] = useState<Language>(() => {
