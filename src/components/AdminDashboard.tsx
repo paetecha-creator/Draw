@@ -75,7 +75,10 @@ interface AdminDashboardProps {
   luckyWinners: LuckyDrawRecord[];
   config: PartyConfig;
   onUpdateConfig: (config: PartyConfig) => void;
-  onUpdateRoster: (roster: EmployeeRoster[]) => void;
+  onUpdateRoster: (
+    roster: EmployeeRoster[],
+    onProgress?: (completedBatches: number, totalBatches: number) => void
+  ) => Promise<void> | void;
   onUpdatePrizes: (prizes: Prize[]) => void;
   onAddLuckyWinner: (winner: LuckyDrawRecord) => void;
   onDeleteLuckyWinner: (recordId: string) => void;
@@ -184,6 +187,8 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
     });
   };
   const [excelImportLoading, setExcelImportLoading] = useState(false);
+  const [excelImportProgress, setExcelImportProgress] = useState<{ done: number; total: number } | null>(null);
+  const [isDraggingExcel, setIsDraggingExcel] = useState(false);
   const [excelImportMessage, setExcelImportMessage] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
   const regBackupInputRef = useRef<HTMLInputElement>(null);
   const [regImportMode, setRegImportMode] = useState<'merge' | 'replace'>('merge');
@@ -493,16 +498,15 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
     });
   };
 
-  const handleExcelUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    if (!file) return;
-
+  const processExcelFile = async (file: File) => {
+    if (excelImportLoading) return;
     setExcelImportLoading(true);
+    setExcelImportProgress(null);
     setExcelImportMessage(null);
 
     try {
       const buffer = await file.arrayBuffer();
-      const newRoster = parseEmployeeExcel(buffer);
+      const newRoster = parseEmployeeExcel(buffer, file.name);
 
       if (newRoster.length === 0) {
         throw new Error(t('ไม่พบข้อมูลพนักงานที่ถูกต้องในไฟล์', 'No valid employee rows found in the file'));
@@ -516,13 +520,16 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
         isBlockedFromDraw: emp.isBlockedFromDraw || blockedIds.has(emp.id.trim().toUpperCase()),
       }));
 
-      onUpdateRoster(mergedRoster);
+      await onUpdateRoster(mergedRoster, (done, total) => {
+        setExcelImportProgress({ done, total });
+      });
+
       soundFX.playCelebrationChime();
       setExcelImportMessage({
         type: 'success',
         text: t(
-          `นำเข้าข้อมูลพนักงานสำเร็จจำนวน ${newRoster.length} รายการเรียบร้อยแล้ว`,
-          `Successfully imported ${newRoster.length} employee records`
+          `นำเข้าและบันทึกรายชื่อพนักงานใหม่จากไฟล์ "${file.name}" สำเร็จจำนวน ${mergedRoster.length} คนเรียบร้อยแล้ว`,
+          `Successfully imported and saved ${mergedRoster.length} employees from "${file.name}"`
         ),
       });
     } catch (err: unknown) {
@@ -532,12 +539,71 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
         text:
           err instanceof Error
             ? err.message
-            : t('เกิดข้อผิดพลาดในการอ่านไฟล์ Excel', 'Error reading the Excel file'),
+            : t('เกิดข้อผิดพลาดในการอ่านหรือบันทึกไฟล์ Excel', 'Error reading or saving the Excel file'),
       });
     } finally {
       setExcelImportLoading(false);
+      setExcelImportProgress(null);
       if (fileInputRef.current) fileInputRef.current.value = '';
     }
+  };
+
+  const handleExcelUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    await processExcelFile(file);
+  };
+
+  const handleExcelDrop = async (e: React.DragEvent<HTMLDivElement>) => {
+    e.preventDefault();
+    e.stopPropagation();
+    setIsDraggingExcel(false);
+    const file = e.dataTransfer.files?.[0];
+    if (!file) return;
+    await processExcelFile(file);
+  };
+
+  const handleClearRosterDirectly = () => {
+    if (excelImportLoading || roster.length === 0) return;
+    soundFX.playClick();
+    showConfirmDialog({
+      variant: 'danger',
+      title: t('ยืนยันการล้างรายชื่อพนักงานทั้งหมด?', 'Clear Entire Employee Roster?'),
+      message: t(
+        `ต้องการลบรายชื่อพนักงานทั้งหมด (${roster.length} คน) ออกจากฐานข้อมูลใช่หรือไม่? (จะไม่ลบรายชื่อผู้ที่ลงทะเบียนเข้างานแล้ว และสามารถอัปโหลดไฟล์ Excel ใหม่ได้ทันที)`,
+        `Delete all ${roster.length} employees from the roster database? Existing check-ins will not be deleted, and you can immediately upload a new Excel file.`
+      ),
+      confirmText: t('ล้างรายชื่อทั้งหมด', 'Clear All'),
+      cancelText: t('ยกเลิก', 'Cancel'),
+      onConfirm: async () => {
+        setExcelImportLoading(true);
+        setExcelImportProgress(null);
+        setExcelImportMessage(null);
+        try {
+          await onUpdateRoster([], (done, total) => {
+            setExcelImportProgress({ done, total });
+          });
+          setExcelImportMessage({
+            type: 'success',
+            text: t(
+              'ล้างรายชื่อพนักงานเดิมทั้งหมดเรียบร้อยแล้ว พร้อมอัปโหลดไฟล์ Excel ใหม่',
+              'Cleared all previous employee records. Ready to upload a new Excel file.'
+            ),
+          });
+        } catch (err: unknown) {
+          setExcelImportMessage({
+            type: 'error',
+            text:
+              err instanceof Error
+                ? err.message
+                : t('ไม่สามารถล้างรายชื่อเดิมได้', 'Failed to clear existing roster'),
+          });
+        } finally {
+          setExcelImportLoading(false);
+          setExcelImportProgress(null);
+        }
+      },
+    });
   };
 
   const filteredAttendees = useMemo(() => {
@@ -2857,17 +2923,31 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                   </p>
                 </div>
 
-                <button
-                  type="button"
-                  onClick={() => {
-                    soundFX.playClick();
-                    downloadSampleExcelTemplate(roster);
-                  }}
-                  className="min-h-[44px] px-4 py-2.5 rounded-xl bg-zinc-50 dark:bg-zinc-950 hover:bg-zinc-100 dark:hover:bg-zinc-800 text-zinc-800 dark:text-zinc-200 text-xs font-semibold border border-zinc-300 dark:border-zinc-700 flex items-center justify-center gap-2 transition cursor-pointer shrink-0"
-                >
-                  <Download className="w-4 h-4 text-amber-600 dark:text-amber-400" />
-                  <span>{t('ดาวน์โหลด Template Excel ตัวอย่าง', 'Download Sample Excel Template')}</span>
-                </button>
+                <div className="flex flex-wrap items-center gap-2 shrink-0">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      soundFX.playClick();
+                      downloadSampleExcelTemplate(roster);
+                    }}
+                    className="min-h-[44px] px-4 py-2.5 rounded-xl bg-zinc-50 dark:bg-zinc-950 hover:bg-zinc-100 dark:hover:bg-zinc-800 text-zinc-800 dark:text-zinc-200 text-xs font-semibold border border-zinc-300 dark:border-zinc-700 flex items-center justify-center gap-2 transition cursor-pointer shrink-0"
+                  >
+                    <Download className="w-4 h-4 text-amber-600 dark:text-amber-400" />
+                    <span>{t('ดาวน์โหลด Template Excel ตัวอย่าง', 'Download Sample Excel Template')}</span>
+                  </button>
+
+                  {roster.length > 0 && (
+                    <button
+                      type="button"
+                      disabled={excelImportLoading}
+                      onClick={handleClearRosterDirectly}
+                      className="min-h-[44px] px-3.5 py-2.5 rounded-xl bg-rose-50 dark:bg-rose-950/50 hover:bg-rose-100 dark:hover:bg-rose-900/60 text-rose-700 dark:text-rose-300 text-xs font-bold border border-rose-300 dark:border-rose-500/40 flex items-center justify-center gap-1.5 transition cursor-pointer disabled:opacity-50 shrink-0"
+                    >
+                      <Trash2 className="w-4 h-4" />
+                      <span>{t('ล้างรายชื่อเดิมทั้งหมด', 'Clear Roster')}</span>
+                    </button>
+                  )}
+                </div>
               </div>
 
               {excelImportMessage && (
@@ -2892,20 +2972,51 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                 type="file"
                 accept=".xlsx, .xls, .csv"
                 onChange={handleExcelUpload}
+                disabled={excelImportLoading}
                 className="hidden"
               />
 
               <div
-                onClick={() => fileInputRef.current?.click()}
-                className="border-2 border-dashed border-emerald-300 dark:border-emerald-500/40 hover:border-emerald-500 dark:hover:border-emerald-400 rounded-2xl p-6 text-center cursor-pointer bg-emerald-50/40 dark:bg-[#0b051c]/60 hover:bg-emerald-50/80 dark:hover:bg-[#0b051c] transition"
+                onClick={() => {
+                  if (!excelImportLoading) fileInputRef.current?.click();
+                }}
+                onDragOver={(e) => {
+                  e.preventDefault();
+                  e.stopPropagation();
+                  if (!excelImportLoading) setIsDraggingExcel(true);
+                }}
+                onDragLeave={(e) => {
+                  e.preventDefault();
+                  e.stopPropagation();
+                  setIsDraggingExcel(false);
+                }}
+                onDrop={handleExcelDrop}
+                className={`border-2 border-dashed rounded-2xl p-6 text-center transition ${
+                  excelImportLoading
+                    ? 'border-amber-400 bg-amber-50/60 dark:bg-amber-950/20 cursor-wait'
+                    : isDraggingExcel
+                      ? 'border-emerald-500 bg-emerald-100/70 dark:bg-emerald-900/30 scale-[1.01] cursor-copy'
+                      : 'border-emerald-300 dark:border-emerald-500/40 hover:border-emerald-500 dark:hover:border-emerald-400 bg-emerald-50/40 dark:bg-[#0b051c]/60 hover:bg-emerald-50/80 dark:hover:bg-[#0b051c] cursor-pointer'
+                }`}
               >
                 <div className="w-12 h-12 rounded-2xl bg-white dark:bg-zinc-900 border border-emerald-200 dark:border-emerald-500/30 flex items-center justify-center mx-auto mb-2 text-emerald-600 dark:text-emerald-400 shadow-sm">
-                  <Upload className="w-6 h-6" />
+                  <Upload className={`w-6 h-6 ${excelImportLoading ? 'animate-bounce' : ''}`} />
                 </div>
                 <div className="text-sm font-bold text-slate-900 dark:text-white">
                   {excelImportLoading
-                    ? t('กำลังอ่านและประมวลผลไฟล์ Excel...', 'Reading and parsing Excel file...')
-                    : t('คลิกเพื่อเลือกไฟล์ Excel (.xlsx / .csv) หรือลากไฟล์มาวางที่นี่', 'Click to select an Excel file (.xlsx / .csv) or drop it here')}
+                    ? excelImportProgress
+                      ? t(
+                          `กำลังแทนที่ข้อมูลพนักงานในฐานข้อมูล (ชุดที่ ${excelImportProgress.done} / ${excelImportProgress.total})... กรุณารอสักครู่`,
+                          `Replacing employee roster in database (batch ${excelImportProgress.done} / ${excelImportProgress.total})... Please wait`
+                        )
+                      : t(
+                          'กำลังอ่านไฟล์และอัปเดตฐานข้อมูล... กรุณาอย่าปิดหน้านี้',
+                          'Reading file and updating database... Please do not close this page'
+                        )
+                    : t(
+                        'คลิกเพื่อเลือกไฟล์ Excel (.xlsx / .csv) หรือลากไฟล์มาวางที่นี่',
+                        'Click to select an Excel file (.xlsx / .csv) or drop it here'
+                      )}
                 </div>
                 <p className="text-xs text-slate-600 dark:text-purple-200/75 mt-1">
                   {t(

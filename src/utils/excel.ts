@@ -1,28 +1,147 @@
 import * as XLSX from 'xlsx';
 import { AttendeeRegistration, EmployeeRoster, LuckyDrawRecord } from '../types/party';
 
-// Normalize header key for flexible recognition
+// Normalize header key for flexible recognition (strips BOM, zero-width spaces, non-breaking spaces, and punctuation)
 function normalizeKey(key: string): string {
-  return key.trim().toLowerCase().replace(/[\s\-_/]/g, '');
+  return key
+    .replace(/[\uFEFF\u200B-\u200D\u00A0]/g, '')
+    .trim()
+    .toLowerCase()
+    .replace(/[\s\-_/.:()[\]]/g, '');
 }
 
-export function parseEmployeeExcel(fileBuffer: ArrayBuffer): EmployeeRoster[] {
-  const workbook = XLSX.read(fileBuffer, { type: 'array' });
+function cleanCellValue(val: unknown): string {
+  return String(val ?? '')
+    .replace(/[\uFEFF\u200B-\u200D\u00A0]/g, ' ')
+    .trim();
+}
+
+function isLikelyHeaderRow(cells: unknown[]): boolean {
+  let score = 0;
+  for (const cell of cells) {
+    const norm = normalizeKey(cleanCellValue(cell));
+    if (!norm) continue;
+    if (
+      norm.includes('รหัส') ||
+      norm.includes('employeeid') ||
+      norm.includes('empid') ||
+      norm.includes('empno') ||
+      norm.includes('empcode') ||
+      norm.includes('staffid') ||
+      norm === 'id' ||
+      norm === 'code'
+    ) {
+      score += 2;
+    } else if (
+      norm.includes('ชื่อ') ||
+      norm.includes('นามสกุล') ||
+      norm.includes('fullname') ||
+      norm.includes('firstname') ||
+      norm.includes('name')
+    ) {
+      score += 2;
+    } else if (
+      norm.includes('โต๊ะ') ||
+      norm.includes('table') ||
+      norm.includes('seat')
+    ) {
+      score += 2;
+    } else if (
+      norm.includes('แผนก') ||
+      norm.includes('ฝ่าย') ||
+      norm.includes('สังกัด') ||
+      norm.includes('department') ||
+      norm.includes('dept') ||
+      norm.includes('incharge')
+    ) {
+      score += 1;
+    } else if (
+      norm.includes('เบอร์') ||
+      norm.includes('โทร') ||
+      norm.includes('phone') ||
+      norm.includes('กลุ่ม') ||
+      norm.includes('บทบาท') ||
+      norm.includes('ตำแหน่ง')
+    ) {
+      score += 1;
+    }
+  }
+  return score >= 3;
+}
+
+export function parseEmployeeExcel(fileBuffer: ArrayBuffer, fileName = ''): EmployeeRoster[] {
+  let workbook: XLSX.WorkBook;
+  const lowerName = fileName.toLowerCase();
+
+  if (lowerName.endsWith('.csv')) {
+    const bytes = new Uint8Array(fileBuffer);
+    let csvText: string;
+    try {
+      csvText = new TextDecoder('utf-8', { fatal: true }).decode(bytes);
+    } catch {
+      // Fallback for Thai ANSI / Windows-874 CSV exported by Microsoft Excel
+      csvText = new TextDecoder('windows-874').decode(bytes);
+    }
+    csvText = csvText.replace(/^\uFEFF/, '');
+    workbook = XLSX.read(csvText, { type: 'string' });
+  } else {
+    workbook = XLSX.read(fileBuffer, { type: 'array', codepage: 65001 });
+  }
+
   const firstSheetName = workbook.SheetNames[0];
   if (!firstSheetName) {
     throw new Error('ไม่พบแผ่นงาน (Sheet) ในไฟล์ Excel นี้');
   }
 
   const sheet = workbook.Sheets[firstSheetName];
-  const rawRows: Record<string, unknown>[] = XLSX.utils.sheet_to_json(sheet, { defval: '' });
+  const matrix: unknown[][] = XLSX.utils.sheet_to_json(sheet, {
+    header: 1,
+    defval: '',
+    blankrows: false,
+  });
+
+  if (matrix.length === 0) {
+    throw new Error('ไฟล์ Excel ไม่มีข้อมูลแถวพนักงาน');
+  }
+
+  // Auto-detect header row within the first 15 rows (handles files with title banners above the table)
+  let headerRowIdx = 0;
+  const maxScan = Math.min(matrix.length, 15);
+  for (let r = 0; r < maxScan; r++) {
+    if (isLikelyHeaderRow(matrix[r] || [])) {
+      headerRowIdx = r;
+      break;
+    }
+  }
+
+  const headerCells = (matrix[headerRowIdx] || []).map((cell, idx) => {
+    const cleaned = cleanCellValue(cell);
+    return cleaned || `__COL_${idx}`;
+  });
+
+  const rawRows: Record<string, unknown>[] = [];
+  for (let r = headerRowIdx + 1; r < matrix.length; r++) {
+    const rowArr = matrix[r] || [];
+    const hasAnyValue = rowArr.some((cell) => cleanCellValue(cell) !== '');
+    if (!hasAnyValue) continue;
+
+    const obj: Record<string, unknown> = {};
+    headerCells.forEach((h, cIdx) => {
+      // Avoid overwriting an existing header key if duplicate blank/named column headers exist
+      const key = h in obj ? `${h}_${cIdx}` : h;
+      obj[key] = rowArr[cIdx] ?? '';
+    });
+    rawRows.push(obj);
+  }
 
   if (rawRows.length === 0) {
     throw new Error('ไฟล์ Excel ไม่มีข้อมูลแถวพนักงาน');
   }
 
-  const parsedList: EmployeeRoster[] = [];
+  const dedupedById = new Map<string, EmployeeRoster>();
+  let rowCounter = 0;
 
-  rawRows.forEach((row, index) => {
+  rawRows.forEach((row) => {
     let id = '';
     let fullName = '';
     let prefixTitle = '';
@@ -38,14 +157,20 @@ export function parseEmployeeExcel(fileBuffer: ArrayBuffer): EmployeeRoster[] {
     // Scan all properties in the row with fuzzy Thai & English header detection
     for (const [key, val] of Object.entries(row)) {
       const norm = normalizeKey(key);
-      const strVal = String(val ?? '').trim();
+      const strVal = cleanCellValue(val);
+      if (!strVal) continue;
 
       if (
         norm.includes('รหัส') ||
         norm.includes('employeeid') ||
         norm.includes('empid') ||
-        norm.includes('emp_id') ||
-        norm === 'id'
+        norm.includes('empno') ||
+        norm.includes('empcode') ||
+        norm.includes('employeecode') ||
+        norm.includes('employeeno') ||
+        norm.includes('staffid') ||
+        norm === 'id' ||
+        norm === 'code'
       ) {
         if (!id) id = strVal;
       } else if (
@@ -63,6 +188,7 @@ export function parseEmployeeExcel(fileBuffer: ArrayBuffer): EmployeeRoster[] {
         if (!firstName) firstName = strVal;
       } else if (
         norm.includes('นามสกุล') ||
+        norm.includes('สกุล') ||
         norm === 'lastname' ||
         norm === 'lname' ||
         norm === 'surname'
@@ -70,7 +196,10 @@ export function parseEmployeeExcel(fileBuffer: ArrayBuffer): EmployeeRoster[] {
         if (!lastName) lastName = strVal;
       } else if (
         norm.includes('ชื่อนามสกุล') ||
+        norm.includes('ชื่อสกุล') ||
+        norm.includes('ชื่อพนักงาน') ||
         norm.includes('fullname') ||
+        norm.includes('employeename') ||
         norm.includes('name') ||
         norm.includes('ชื่อจริง') ||
         (norm.includes('ชื่อ') && !norm.includes('เล่น'))
@@ -83,6 +212,9 @@ export function parseEmployeeExcel(fileBuffer: ArrayBuffer): EmployeeRoster[] {
         norm.includes('แผนก') ||
         norm.includes('ฝ่าย') ||
         norm.includes('สังกัด') ||
+        norm.includes('หน่วยงาน') ||
+        norm.includes('section') ||
+        norm.includes('division') ||
         norm.includes('department') ||
         norm.includes('dept')
       ) {
@@ -90,6 +222,7 @@ export function parseEmployeeExcel(fileBuffer: ArrayBuffer): EmployeeRoster[] {
       } else if (
         norm.includes('โต๊ะ') ||
         norm.includes('หมายเลขโต๊ะ') ||
+        norm.includes('เลขโต๊ะ') ||
         norm.includes('table') ||
         norm.includes('seat') ||
         norm.includes('เบอร์โต๊ะ')
@@ -100,10 +233,12 @@ export function parseEmployeeExcel(fileBuffer: ArrayBuffer): EmployeeRoster[] {
         norm.includes('บทบาท') ||
         norm.includes('role') ||
         norm.includes('group') ||
-        norm.includes('ตำแหน่ง')
+        norm.includes('ตำแหน่ง') ||
+        norm.includes('position') ||
+        norm.includes('level')
       ) {
-        if (strVal) groupRole = strVal;
-      } else if (norm.includes('เบอร์') || norm.includes('โทร') || norm.includes('phone') || norm.includes('mobile')) {
+        groupRole = strVal;
+      } else if (norm.includes('เบอร์') || norm.includes('โทร') || norm.includes('phone') || norm.includes('mobile') || norm.includes('tel')) {
         if (!phone) phone = strVal;
       } else if (
         norm.includes('บล็อค') ||
@@ -118,14 +253,21 @@ export function parseEmployeeExcel(fileBuffer: ArrayBuffer): EmployeeRoster[] {
 
     if (!fullName && (firstName || lastName)) {
       fullName = [prefixTitle, firstName, lastName].filter(Boolean).join(' ').trim();
+    } else if (fullName && prefixTitle && !fullName.startsWith(prefixTitle)) {
+      fullName = `${prefixTitle} ${fullName}`.trim();
     }
 
-    // Fallbacks if no header matched directly
+    // Skip rows that have neither an employee ID nor a name (e.g., blank formatted rows or summary footers)
+    if (!id && !fullName) {
+      return;
+    }
+
+    rowCounter++;
     if (!id) {
-      id = `EMP-${String(index + 1).padStart(4, '0')}`;
+      id = `EMP-${String(rowCounter).padStart(4, '0')}`;
     }
     if (!fullName) {
-      fullName = `พนักงานลำดับที่ ${index + 1}`;
+      fullName = `พนักงานลำดับที่ ${rowCounter}`;
     }
     if (!department) {
       department = 'ทั่วไป';
@@ -134,8 +276,9 @@ export function parseEmployeeExcel(fileBuffer: ArrayBuffer): EmployeeRoster[] {
       tableNumber = 'โต๊ะกลาง (รอจัดสรร)';
     }
 
-    parsedList.push({
-      id,
+    const dedupeKey = id.trim().toUpperCase();
+    dedupedById.set(dedupeKey, {
+      id: id.trim(),
       fullName,
       nickname,
       department,
@@ -146,7 +289,7 @@ export function parseEmployeeExcel(fileBuffer: ArrayBuffer): EmployeeRoster[] {
     });
   });
 
-  return parsedList;
+  return Array.from(dedupedById.values());
 }
 
 // Download Excel Template populated with all real roster records in the system

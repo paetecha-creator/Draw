@@ -470,13 +470,13 @@ export default function App() {
     }
   };
 
-  const handleUpdateRoster = async (newRoster: EmployeeRoster[]) => {
-    setRoster(newRoster);
-    try {
-      await FirestoreService.setRoster(newRoster);
-    } catch (err) {
-      console.warn('Roster update sync warning:', err);
-    }
+  const handleUpdateRoster = async (
+    newRoster: EmployeeRoster[],
+    onProgress?: (completedBatches: number, totalBatches: number) => void
+  ) => {
+    const savedRoster = await FirestoreService.setRoster(newRoster, onProgress);
+    setRoster(savedRoster);
+    setLiveRosterCount(savedRoster.length);
   };
 
   const handleUpdatePrizes = async (newPrizes: Prize[]) => {

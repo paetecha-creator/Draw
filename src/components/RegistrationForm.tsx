@@ -37,9 +37,10 @@ export const RegistrationForm: React.FC<RegistrationFormProps> = ({
     message: '',
   });
 
-  // Reset server duplicate notice whenever config updates (e.g. Admin reset registrations)
+  // Reset server duplicate notice & roster lookup cache whenever config updates
   useEffect(() => {
     setRemoteDuplicate(null);
+    rosterLookupCacheRef.current.clear();
   }, [config.updatedAt]);
 
   // Only treat server-verified remoteDuplicate as duplicate (never stale localStorage registrations)
@@ -80,9 +81,7 @@ export const RegistrationForm: React.FC<RegistrationFormProps> = ({
       if (cachedRoster === undefined) {
         rosterLookupCacheRef.current.set(trimmed, remoteEmp);
       }
-      if (remoteEmp) {
-        setMatchedEmployee(remoteEmp);
-      }
+      setMatchedEmployee(remoteEmp);
       setRemoteDuplicate(remoteReg);
     }, 450);
 
@@ -156,7 +155,8 @@ export const RegistrationForm: React.FC<RegistrationFormProps> = ({
     if (cachedRoster === undefined) {
       rosterLookupCacheRef.current.set(trimmedId, remoteEmp);
     }
-    if (remoteEmp) latestRosterMatch = remoteEmp;
+    latestRosterMatch = remoteEmp;
+    setMatchedEmployee(remoteEmp);
     setRemoteDuplicate(existingReg);
     setIsSubmitting(false);
 

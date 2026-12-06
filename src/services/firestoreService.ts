@@ -6,6 +6,7 @@ import {
   getDoc,
   getDocFromServer,
   getDocs,
+  getDocsFromServer,
   limit,
   onSnapshot,
   orderBy,
@@ -257,23 +258,56 @@ function sanitizeWinnerPayload(record: LuckyDrawRecord): Record<string, unknown>
 
 async function commitChunked(
   ops: Array<(batch: WriteBatch) => void>,
-  chunkSize = 350
+  chunkSize = 150,
+  onProgress?: (completedBatches: number, totalBatches: number) => void
 ): Promise<void> {
+  const totalBatches = Math.max(1, Math.ceil(ops.length / chunkSize));
+  if (ops.length === 0) {
+    onProgress?.(1, 1);
+    return;
+  }
+  let completed = 0;
   for (let i = 0; i < ops.length; i += chunkSize) {
-    const batch = writeBatch(db);
-    ops.slice(i, i + chunkSize).forEach((apply) => apply(batch));
-    await batch.commit();
+    const slice = ops.slice(i, i + chunkSize);
+    const runBatch = async () => {
+      const batch = writeBatch(db);
+      slice.forEach((apply) => apply(batch));
+      await batch.commit();
+    };
+    try {
+      await runBatch();
+    } catch (err) {
+      if (isOfflineOrNetworkError(err)) {
+        // Retry once after brief backoff for transient long-polling / mobile blips
+        await new Promise((r) => setTimeout(r, 400));
+        await runBatch();
+      } else {
+        throw err;
+      }
+    }
+    completed++;
+    onProgress?.(completed, totalBatches);
   }
 }
 
 async function commitBatchedDeletes(collectionName: string): Promise<void> {
-  const snap = await getDocs(collection(db, collectionName));
+  let snap;
+  try {
+    snap = await getDocsFromServer(collection(db, collectionName));
+  } catch (err) {
+    if (isOfflineOrNetworkError(err)) {
+      snap = await getDocs(collection(db, collectionName));
+    } else {
+      throw err;
+    }
+  }
   if (snap.empty) return;
   const ops = snap.docs.map((d) => (batch: WriteBatch) => batch.delete(d.ref));
-  await commitChunked(ops, 350);
+  await commitChunked(ops, 150);
 }
 
 let seedPromise: Promise<void> | null = null;
+let rosterMutationDepth = 0;
 
 export const FirestoreService = {
   getCachedConfig(): PartyConfig {
@@ -289,19 +323,9 @@ export const FirestoreService = {
   getCachedRoster(): EmployeeRoster[] {
     const cached = readCache<EmployeeRoster[]>(CACHE_KEYS.ROSTER);
     if (Array.isArray(cached)) {
-      // Respect intentionally cleared empty roster ([]) instead of resurrecting 764 initial employees
-      if (cached.length === 0) {
-        return [];
-      }
-      // Auto-upgrade if cached roster still holds old EMP-1001 placeholder
-      const hasLegacyPlaceholder =
-        cached.some((r) => r.id === 'EMP-1001') && !cached.some((r) => r.id === '7473');
-      if (!hasLegacyPlaceholder) {
-        return cached;
-      }
+      return cached;
     }
-    writeCache(CACHE_KEYS.ROSTER, INITIAL_ROSTER);
-    return INITIAL_ROSTER;
+    return [];
   },
 
   getCachedPrizes(): Prize[] {
@@ -360,15 +384,23 @@ export const FirestoreService = {
   async lookupRosterByEmployeeId(employeeId: string): Promise<EmployeeRoster | null> {
     const trimmed = employeeId.trim().toUpperCase();
     if (!trimmed) return null;
+    const docId = toSafeDocId('', trimmed);
+    const ref = doc(db, COLLECTIONS.ROSTER, docId);
     try {
-      const docId = toSafeDocId('', trimmed);
-      const snap = await getDoc(doc(db, COLLECTIONS.ROSTER, docId));
+      const snap = await getDocFromServer(ref);
       if (snap.exists()) {
         return snap.data() as EmployeeRoster;
       }
       return null;
     } catch (error) {
-      if (isOfflineOrNetworkError(error)) return null;
+      if (isOfflineOrNetworkError(error)) {
+        try {
+          const cachedSnap = await getDoc(ref);
+          return cachedSnap.exists() ? (cachedSnap.data() as EmployeeRoster) : null;
+        } catch {
+          return null;
+        }
+      }
       if (isPermissionError(error)) {
         handleFirestoreError(error, OperationType.GET, `${COLLECTIONS.ROSTER}/${trimmed}`);
       }
@@ -654,35 +686,11 @@ export const FirestoreService = {
             );
           });
 
-          await commitChunked(ops, 350);
+          await commitChunked(ops, 150);
           return;
         }
 
-        // Config already exists — only upgrade if still stuck on old 15-row demo data (EMP-1001..1015).
-        // NEVER re-seed an intentionally cleared roster or prize list once the database has been seeded!
-        const [firstSheetSnap, legacyDemoSnap] = await Promise.all([
-          getDoc(doc(db, COLLECTIONS.ROSTER, '7473')),
-          getDoc(doc(db, COLLECTIONS.ROSTER, 'EMP-1001')),
-        ]);
-
-        const ops: Array<(batch: WriteBatch) => void> = [];
-        const shouldUpgradeFromLegacy = !firstSheetSnap.exists() && legacyDemoSnap.exists();
-
-        if (shouldUpgradeFromLegacy) {
-          for (let n = 1001; n <= 1015; n++) {
-            ops.push((batch) => batch.delete(doc(db, COLLECTIONS.ROSTER, `EMP-${n}`)));
-          }
-          INITIAL_ROSTER.forEach((emp) => {
-            const docId = toSafeDocId('', emp.id);
-            ops.push((batch) =>
-              batch.set(doc(db, COLLECTIONS.ROSTER, docId), sanitizeRosterPayload(emp))
-            );
-          });
-        }
-
-        if (ops.length > 0) {
-          await commitChunked(ops, 350);
-        }
+        // Config already exists — NEVER overwrite or re-seed roster/prizes once initialized!
       } catch (error) {
         // Never crash the page when offline or network is temporarily unavailable
         if (isOfflineOrNetworkError(error)) {
@@ -772,6 +780,10 @@ export const FirestoreService = {
     return onSnapshot(
       collection(db, COLLECTIONS.ROSTER),
       (snap) => {
+        // Ignore intermediate partial snapshots while a bulk Excel import or roster clear is committing
+        if (rosterMutationDepth > 0) {
+          return;
+        }
         if (snap.empty && snap.metadata.fromCache) {
           return;
         }
@@ -975,16 +987,31 @@ export const FirestoreService = {
     }
   },
 
-  async setRoster(roster: EmployeeRoster[]): Promise<void> {
-    writeCache(CACHE_KEYS.ROSTER, roster);
-    emitLocalSync('roster');
+  async setRoster(
+    roster: EmployeeRoster[],
+    onProgress?: (completedBatches: number, totalBatches: number) => void
+  ): Promise<EmployeeRoster[]> {
+    // Deduplicate cleanly by safe Firestore document ID so local state and Firestore match 1:1
+    const newMap = new Map<string, EmployeeRoster>();
+    roster.forEach((emp) => {
+      const sanitized = sanitizeRosterPayload(emp) as unknown as EmployeeRoster;
+      const docId = toSafeDocId('', sanitized.id);
+      newMap.set(docId, sanitized);
+    });
+    const dedupedList = Array.from(newMap.values()).sort((a, b) => a.id.localeCompare(b.id));
+
+    rosterMutationDepth++;
     try {
-      const existingSnap = await getDocs(collection(db, COLLECTIONS.ROSTER));
-      const newMap = new Map<string, EmployeeRoster>();
-      roster.forEach((emp) => {
-        const docId = toSafeDocId('', emp.id);
-        newMap.set(docId, emp);
-      });
+      let existingSnap;
+      try {
+        existingSnap = await getDocsFromServer(collection(db, COLLECTIONS.ROSTER));
+      } catch (readErr) {
+        if (isOfflineOrNetworkError(readErr)) {
+          existingSnap = await getDocs(collection(db, COLLECTIONS.ROSTER));
+        } else {
+          throw readErr;
+        }
+      }
 
       const ops: Array<(batch: WriteBatch) => void> = [];
       existingSnap.docs.forEach((d) => {
@@ -997,16 +1024,29 @@ export const FirestoreService = {
         ops.push((batch) => batch.set(ref, sanitizeRosterPayload(emp)));
       });
 
-      await commitChunked(ops, 350);
+      await commitChunked(ops, 150, onProgress);
+
+      writeCache(CACHE_KEYS.ROSTER, dedupedList);
+      emitLocalSync('roster');
+      return dedupedList;
     } catch (error) {
-      if (isOfflineOrNetworkError(error)) {
-        console.warn('Saved roster locally (Firestore offline).');
-        return;
-      }
       if (isPermissionError(error)) {
         handleFirestoreError(error, OperationType.WRITE, COLLECTIONS.ROSTER);
       }
-      console.warn('setRoster warning:', error);
+      const msg = error instanceof Error ? error.message : String(error);
+      if (msg.toLowerCase().includes('quota') || msg.toLowerCase().includes('resource-exhausted')) {
+        throw new Error(
+          'โควต้าการบันทึกข้อมูลฐานข้อมูลวันนี้เต็ม (Quota Exceeded) จึงไม่สามารถแทนที่รายชื่อเดิมได้ กรุณาตรวจสอบโควต้า Firebase หรือรอรีเซ็ตวันถัดไป'
+        );
+      }
+      if (isOfflineOrNetworkError(error)) {
+        throw new Error(
+          'ไม่สามารถเชื่อมต่อฐานข้อมูล Firebase ได้ในขณะนี้ (Offline) กรุณาตรวจสอบอินเทอร์เน็ตแล้วลองอัปโหลดใหม่อีกครั้ง'
+        );
+      }
+      throw error;
+    } finally {
+      rosterMutationDepth = Math.max(0, rosterMutationDepth - 1);
     }
   },
 
@@ -1605,8 +1645,13 @@ export const FirestoreService = {
       await commitBatchedDeletes(COLLECTIONS.LUCKY_WINNERS);
 
       if (options.clearRoster) {
-        writeCache(CACHE_KEYS.ROSTER, []);
-        await commitBatchedDeletes(COLLECTIONS.ROSTER);
+        rosterMutationDepth++;
+        try {
+          writeCache(CACHE_KEYS.ROSTER, []);
+          await commitBatchedDeletes(COLLECTIONS.ROSTER);
+        } finally {
+          rosterMutationDepth = Math.max(0, rosterMutationDepth - 1);
+        }
       }
 
       if (options.clearPrizes) {
