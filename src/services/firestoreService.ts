@@ -1088,14 +1088,15 @@ export const FirestoreService = {
   },
 
   async setPrizes(prizes: Prize[]): Promise<void> {
-    writeCache(CACHE_KEYS.PRIZES, prizes);
+    const orderedPrizes = prizes.map((p, idx) => ({ ...p, sortOrder: idx }));
+    writeCache(CACHE_KEYS.PRIZES, orderedPrizes);
     emitLocalSync('prizes');
     try {
       const existingSnap = await getDocs(collection(db, COLLECTIONS.PRIZES));
       const newMap = new Map<string, { prize: Prize; index: number }>();
-      prizes.forEach((p, idx) => {
+      orderedPrizes.forEach((p, idx) => {
         const docId = toSafeDocId('', p.id);
-        newMap.set(docId, { prize: { ...p, id: docId }, index: idx });
+        newMap.set(docId, { prize: { ...p, id: docId, sortOrder: idx }, index: idx });
       });
 
       const ops: Array<(batch: WriteBatch) => void> = [];
@@ -1221,7 +1222,7 @@ export const FirestoreService = {
                   id: prizeId,
                   remaining: Math.max(0, cachedTargetPrize.remaining - 1),
                 },
-                0
+                cachedTargetPrize.sortOrder ?? prevPrizes.findIndex((p) => toSafeDocId('', p.id) === prizeId)
               )
             );
           }
@@ -1283,9 +1284,16 @@ export const FirestoreService = {
         try {
           const batch = writeBatch(db);
           batch.delete(winnerRef);
-          const restoredPrize = cachedPrizes.find((p) => toSafeDocId('', p.id) === prizeId);
+          const restoredPrizeIdx = cachedPrizes.findIndex((p) => toSafeDocId('', p.id) === prizeId);
+          const restoredPrize = restoredPrizeIdx >= 0 ? cachedPrizes[restoredPrizeIdx] : undefined;
           if (restoredPrize) {
-            batch.set(prizeRef, sanitizePrizePayload({ ...restoredPrize, id: prizeId }, 0));
+            batch.set(
+              prizeRef,
+              sanitizePrizePayload(
+                { ...restoredPrize, id: prizeId },
+                restoredPrize.sortOrder ?? restoredPrizeIdx
+              )
+            );
           }
           batch.commit().catch(() => {});
         } catch {
@@ -1363,9 +1371,16 @@ export const FirestoreService = {
       const batch = writeBatch(db);
       batch.delete(winnerRef);
 
-      const restoredPrize = nextPrizes.find((p) => toSafeDocId('', p.id) === prizeId);
+      const restoredPrizeIdx = nextPrizes.findIndex((p) => toSafeDocId('', p.id) === prizeId);
+      const restoredPrize = restoredPrizeIdx >= 0 ? nextPrizes[restoredPrizeIdx] : undefined;
       if (restoredPrize) {
-        batch.set(prizeRef, sanitizePrizePayload({ ...restoredPrize, id: prizeId }, 0));
+        batch.set(
+          prizeRef,
+          sanitizePrizePayload(
+            { ...restoredPrize, id: prizeId },
+            restoredPrize.sortOrder ?? restoredPrizeIdx
+          )
+        );
       }
 
       // Block all matching registration docs

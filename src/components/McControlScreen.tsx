@@ -75,13 +75,17 @@ export const McControlScreen: React.FC<McControlScreenProps> = ({
   };
 
   const activePrize = useMemo(() => {
+    if (config.isVipTriggerActive && config.vipActivePrizeId) {
+      const armed = prizes.find((p) => p.id === config.vipActivePrizeId);
+      if (armed) return armed;
+    }
     return (
-      prizes.find((p) => p.id === config.vipActivePrizeId) ||
       prizes.find((p) => getTrueRemaining(p) > 0) ||
+      prizes.find((p) => p.id === config.vipActivePrizeId) ||
       prizes[0] ||
       null
     );
-  }, [prizes, config.vipActivePrizeId, luckyWinners]);
+  }, [prizes, config.isVipTriggerActive, config.vipActivePrizeId, luckyWinners]);
 
   const activePrizeRemaining = getTrueRemaining(activePrize);
   const latestWinner = luckyWinners.length > 0 ? luckyWinners[0] : null;
@@ -189,9 +193,7 @@ export const McControlScreen: React.FC<McControlScreenProps> = ({
           confirmText: t('ปิดลงทะเบียนและปลดล็อค', 'Close & Unlock'),
           cancelText: t('ยกเลิก', 'Cancel'),
           onConfirmAction: () => {
-            const target =
-              (activePrize && getTrueRemaining(activePrize) > 0 ? activePrize : null) ||
-              availablePrizes[0];
+            const target = availablePrizes[0];
             if (!target) return;
             onUpdateConfig({
               ...config,
@@ -221,9 +223,7 @@ export const McControlScreen: React.FC<McControlScreenProps> = ({
         return;
       }
 
-      const targetPrize =
-        (activePrize && getTrueRemaining(activePrize) > 0 ? activePrize : null) ||
-        availablePrizes[0];
+      const targetPrize = availablePrizes[0];
 
       if (!targetPrize) {
         setDialog({
@@ -748,6 +748,7 @@ export const McControlScreen: React.FC<McControlScreenProps> = ({
                   const isSelected = activePrize?.id === prize.id;
                   const isDepleted = rem <= 0;
                   const hasImg = Boolean(prize.imageUrl && !brokenImages[prize.id]);
+                  const seqNum = prizes.findIndex((p) => p.id === prize.id) + 1;
 
                   return (
                     <button
@@ -780,8 +781,11 @@ export const McControlScreen: React.FC<McControlScreenProps> = ({
                       </div>
 
                       <div className="min-w-0 flex-1">
-                        <div className="text-sm font-bold text-slate-900 dark:text-white truncate">
-                          {prize.name}
+                        <div className="text-sm font-bold text-slate-900 dark:text-white truncate flex items-center gap-1.5">
+                          <span className="text-[11px] font-mono font-bold text-slate-400 dark:text-slate-500 shrink-0">
+                            #{seqNum}
+                          </span>
+                          <span className="truncate">{prize.name}</span>
                         </div>
                         <div className="text-xs text-slate-500 dark:text-slate-400 truncate mt-0.5">
                           {prize.tier}

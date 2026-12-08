@@ -35,6 +35,7 @@ export interface Prize {
   description?: string;
   color?: string;
   imageUrl?: string; // Attached sample image of the prize
+  sortOrder?: number; // Custom draw sequence order configured by Admin
 }
 
 export interface LuckyDrawRecord {

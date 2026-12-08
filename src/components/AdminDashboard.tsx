@@ -47,6 +47,9 @@ import {
   Mic,
   FlaskConical,
   Loader2,
+  GripVertical,
+  ChevronLeft,
+  ChevronRight,
 } from 'lucide-react';
 import {
   AttendeeRegistration,
@@ -213,9 +216,11 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
   const [copyMcLinkNotice, setCopyMcLinkNotice] = useState(false);
   const [brokenImages, setBrokenImages] = useState<Record<string, boolean>>({});
 
-  // Prize Modal Management state
+  // Prize Modal Management & Reordering state
   const [isPrizeModalOpen, setIsPrizeModalOpen] = useState(false);
   const [editingPrize, setEditingPrize] = useState<Prize | null>(null);
+  const [draggingPrizeId, setDraggingPrizeId] = useState<string | null>(null);
+  const [dragOverPrizeId, setDragOverPrizeId] = useState<string | null>(null);
 
   // Hidden Fair-Chance Blocking Panel state (Unlocked via Numpad PIN: 25102612)
   const [isFairChanceUnlocked, setIsFairChanceUnlocked] = useState(false);
@@ -871,15 +876,28 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
     return () => clearInterval(interval);
   }, [config.claimCountdownEndAt, config.claimCountdownWinnerId, luckyWinners]);
 
-  // Real-time sync: keep selectedPrizeId aligned with config.vipActivePrizeId or next available prize
+  // Real-time sync: keep selectedPrizeId aligned with active VIP prize or next available prize in sequence
   useEffect(() => {
-    if (config.vipActivePrizeId && prizes.some((p) => p.id === config.vipActivePrizeId)) {
-      setSelectedPrizeId(config.vipActivePrizeId);
-    } else if (prizes.length > 0 && !prizes.some((p) => p.id === selectedPrizeId)) {
-      const nextAvail = prizes.find((p) => p.remaining > 0) || prizes[0];
-      if (nextAvail) setSelectedPrizeId(nextAvail.id);
+    const getRem = (p: Prize) => {
+      const drawn = luckyWinners.filter((w) => w.prizeId === p.id).length;
+      return Math.min(p.remaining, Math.max(0, p.quantity - drawn));
+    };
+
+    if (config.isVipTriggerActive && config.vipActivePrizeId && prizes.some((p) => p.id === config.vipActivePrizeId)) {
+      if (selectedPrizeId !== config.vipActivePrizeId) {
+        setSelectedPrizeId(config.vipActivePrizeId);
+      }
+      return;
     }
-  }, [config.vipActivePrizeId, prizes, selectedPrizeId]);
+
+    const currentSelected = prizes.find((p) => p.id === selectedPrizeId);
+    if (!currentSelected || getRem(currentSelected) <= 0) {
+      const nextQueued = prizes.find((p) => getRem(p) > 0) || prizes[0];
+      if (nextQueued && nextQueued.id !== selectedPrizeId) {
+        setSelectedPrizeId(nextQueued.id);
+      }
+    }
+  }, [config.isVipTriggerActive, config.vipActivePrizeId, prizes, luckyWinners, selectedPrizeId]);
 
   // Real-time sync: auto-celebrate and display winner modal when triggered remotely (e.g. Executive VIP button)
   useEffect(() => {
@@ -923,18 +941,50 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
     let updated: Prize[];
     if (existingIndex >= 0) {
       updated = [...prizes];
-      updated[existingIndex] = savedPrize;
+      updated[existingIndex] = { ...savedPrize, sortOrder: existingIndex };
     } else {
-      updated = [...prizes, savedPrize];
+      updated = [...prizes, { ...savedPrize, sortOrder: prizes.length }];
     }
     onUpdatePrizes(updated);
   };
 
   const handleDeletePrize = (prizeId: string) => {
-    const updated = prizes.filter((p) => p.id !== prizeId);
+    const updated = prizes
+      .filter((p) => p.id !== prizeId)
+      .map((p, idx) => ({ ...p, sortOrder: idx }));
     onUpdatePrizes(updated);
     if (selectedPrizeId === prizeId && updated.length > 0) {
-      setSelectedPrizeId(updated[0].id);
+      const nextAvail = updated.find((p) => getTrueRemaining(p) > 0) || updated[0];
+      setSelectedPrizeId(nextAvail.id);
+    }
+  };
+
+  const handleReorderPrizes = (fromIndex: number, toIndex: number) => {
+    if (
+      fromIndex === toIndex ||
+      fromIndex < 0 ||
+      toIndex < 0 ||
+      fromIndex >= prizes.length ||
+      toIndex >= prizes.length
+    ) {
+      return;
+    }
+    soundFX.playClick();
+    const reordered = [...prizes];
+    const [moved] = reordered.splice(fromIndex, 1);
+    reordered.splice(toIndex, 0, moved);
+    const withSortOrder = reordered.map((p, idx) => ({ ...p, sortOrder: idx }));
+    onUpdatePrizes(withSortOrder);
+
+    const nextQueued = withSortOrder.find((p) => getTrueRemaining(p) > 0) || withSortOrder[0];
+    if (nextQueued) {
+      setSelectedPrizeId(nextQueued.id);
+      if (!config.isVipTriggerActive) {
+        onUpdateConfig({
+          ...config,
+          vipActivePrizeId: nextQueued.id,
+        });
+      }
     }
   };
 
@@ -1018,9 +1068,8 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
         return;
       }
 
-      const targetPrize =
-        (currentPrize && getTrueRemaining(currentPrize) > 0 ? currentPrize : null) ||
-        prizes.find((p) => getTrueRemaining(p) > 0);
+      // Automatically pick the next available prize following Admin's configured draw sequence
+      const targetPrize = prizes.find((p) => getTrueRemaining(p) > 0);
 
       if (!targetPrize) {
         showAlertDialog({
@@ -2030,9 +2079,9 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                 )}
               </p>
 
-              {/* Prize Selection Buttons */}
+              {/* Prize Selection Buttons (Follows Admin Draw Sequence) */}
               <div className="mt-5 mb-5 flex flex-wrap justify-center gap-2">
-                {prizes.map((p) => {
+                {prizes.map((p, idx) => {
                   const isSelected = p.id === selectedPrizeId;
                   const trueRem = getTrueRemaining(p);
                   const isExhausted = trueRem <= 0;
@@ -2057,6 +2106,17 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                           : 'bg-fuchsia-50/60 dark:bg-[#0b051c] hover:bg-fuchsia-100 dark:hover:bg-white/10 text-slate-800 dark:text-purple-100 border-fuchsia-200 dark:border-purple-500/30'
                       }`}
                     >
+                      <span
+                        className={`text-[10px] font-mono font-black px-1.5 py-0.5 rounded-md ${
+                          isSelected
+                            ? 'bg-white/20 text-white'
+                            : isExhausted
+                            ? 'bg-slate-200/80 dark:bg-white/5 text-slate-400'
+                            : 'bg-fuchsia-100 dark:bg-fuchsia-500/20 text-fuchsia-700 dark:text-fuchsia-200'
+                        }`}
+                      >
+                        #{idx + 1}
+                      </span>
                       <Trophy className={`w-3.5 h-3.5 ${isSelected ? 'text-amber-200' : 'text-fuchsia-600 dark:text-cyan-400'}`} />
                       <span>{p.name}</span>
                       <span
@@ -2203,8 +2263,8 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                 </h3>
                 <p className="text-xs text-slate-600 dark:text-purple-200/80 mt-0.5">
                   {t(
-                    'ปรับแต่งเพิ่มลดประเภทของรางวัล แก้ไขจำนวน และอัปโหลดรูปตัวอย่างของรางวัลได้ตามต้องการ',
-                    'Add, edit, remove prize tiers, adjust quantities, and upload preview images.'
+                    'ลากวางการ์ดหรือกดปุ่มลูกศรเพื่อสลับลำดับการจับรางวัล — ระบบจะเลือกรางวัลตามลำดับให้อัตโนมัติเมื่อเปิดปุ่มผู้บริหาร',
+                    'Drag cards or use arrow buttons to reorder the draw sequence — prizes auto-select in this order whenever the VIP button is unlocked.'
                   )}
                 </p>
               </div>
@@ -2315,20 +2375,101 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
           </div>
 
           <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
-            {prizes.map((prize) => {
+            {prizes.map((prize, idx) => {
               const hasValidImage = prize.imageUrl && !brokenImages[prize.id];
+              const trueRem = getTrueRemaining(prize);
+              const nextQueuedPrizeId = prizes.find((p) => getTrueRemaining(p) > 0)?.id;
+              const isNextInQueue = prize.id === nextQueuedPrizeId;
+              const isDragging = draggingPrizeId === prize.id;
+              const isDragOver = dragOverPrizeId === prize.id && draggingPrizeId !== prize.id;
+
               return (
                 <div
                   key={prize.id}
-                  className="rounded-3xl bg-white/95 dark:bg-[#140a2b]/95 border-2 border-fuchsia-200/80 dark:border-purple-500/30 hover:border-fuchsia-400 dark:hover:border-cyan-400/60 overflow-hidden flex flex-col justify-between transition shadow-md"
+                  draggable
+                  onDragStart={(e) => {
+                    setDraggingPrizeId(prize.id);
+                    e.dataTransfer.effectAllowed = 'move';
+                    e.dataTransfer.setData('text/plain', String(idx));
+                  }}
+                  onDragOver={(e) => {
+                    e.preventDefault();
+                    e.dataTransfer.dropEffect = 'move';
+                    if (dragOverPrizeId !== prize.id) {
+                      setDragOverPrizeId(prize.id);
+                    }
+                  }}
+                  onDragLeave={() => {
+                    if (dragOverPrizeId === prize.id) {
+                      setDragOverPrizeId(null);
+                    }
+                  }}
+                  onDrop={(e) => {
+                    e.preventDefault();
+                    const fromIdx = prizes.findIndex((p) => p.id === draggingPrizeId);
+                    setDraggingPrizeId(null);
+                    setDragOverPrizeId(null);
+                    if (fromIdx >= 0 && fromIdx !== idx) {
+                      handleReorderPrizes(fromIdx, idx);
+                    }
+                  }}
+                  onDragEnd={() => {
+                    setDraggingPrizeId(null);
+                    setDragOverPrizeId(null);
+                  }}
+                  className={`rounded-3xl bg-white/95 dark:bg-[#140a2b]/95 border-2 overflow-hidden flex flex-col justify-between transition-all shadow-md ${
+                    isDragOver
+                      ? 'border-fuchsia-500 ring-2 ring-fuchsia-400/50 scale-[1.01]'
+                      : isNextInQueue
+                      ? 'border-emerald-400 dark:border-emerald-400/70'
+                      : 'border-fuchsia-200/80 dark:border-purple-500/30 hover:border-fuchsia-400 dark:hover:border-cyan-400/60'
+                  } ${isDragging ? 'opacity-55 scale-[0.98]' : ''}`}
                 >
                   <div>
+                    {/* Draw Sequence Control Header (Drag Handle + Sequence # + Move Left/Right) */}
+                    <div className="px-3 py-2 bg-slate-50/90 dark:bg-[#0e0621] border-b border-fuchsia-100 dark:border-purple-500/20 flex items-center justify-between gap-2 cursor-grab active:cursor-grabbing">
+                      <div className="flex items-center gap-2 min-w-0">
+                        <GripVertical className="w-4 h-4 text-slate-400 dark:text-purple-400/70 shrink-0" />
+                        <span className="inline-flex items-center px-2 py-0.5 rounded-lg bg-fuchsia-600 text-white text-[11px] font-black font-mono tabular-nums shrink-0">
+                          {t(`ลำดับที่ ${idx + 1}`, `#${idx + 1}`)}
+                        </span>
+                        {isNextInQueue && (
+                          <span className="text-[11px] font-bold text-emerald-700 dark:text-emerald-300 truncate">
+                            {t('· คิวถัดไป', '· Up Next')}
+                          </span>
+                        )}
+                      </div>
+
+                      <div className="flex items-center gap-1 shrink-0">
+                        <button
+                          type="button"
+                          disabled={idx === 0}
+                          onClick={() => handleReorderPrizes(idx, idx - 1)}
+                          className="w-8 h-8 rounded-lg bg-white dark:bg-zinc-900 hover:bg-fuchsia-50 dark:hover:bg-purple-900/50 disabled:opacity-35 disabled:cursor-not-allowed border border-slate-200 dark:border-purple-500/30 text-slate-700 dark:text-purple-200 flex items-center justify-center transition cursor-pointer active:scale-95"
+                          title={t('เลื่อนขึ้นก่อนหน้า', 'Move earlier in sequence')}
+                          aria-label={t('เลื่อนขึ้นก่อนหน้า', 'Move earlier in sequence')}
+                        >
+                          <ChevronLeft className="w-4 h-4" />
+                        </button>
+                        <button
+                          type="button"
+                          disabled={idx === prizes.length - 1}
+                          onClick={() => handleReorderPrizes(idx, idx + 1)}
+                          className="w-8 h-8 rounded-lg bg-white dark:bg-zinc-900 hover:bg-fuchsia-50 dark:hover:bg-purple-900/50 disabled:opacity-35 disabled:cursor-not-allowed border border-slate-200 dark:border-purple-500/30 text-slate-700 dark:text-purple-200 flex items-center justify-center transition cursor-pointer active:scale-95"
+                          title={t('เลื่อนไปลำดับถัดไป', 'Move later in sequence')}
+                          aria-label={t('เลื่อนไปลำดับถัดไป', 'Move later in sequence')}
+                        >
+                          <ChevronRight className="w-4 h-4" />
+                        </button>
+                      </div>
+                    </div>
+
                     <div className="relative w-full h-44 bg-gradient-to-br from-fuchsia-50 via-amber-50 to-cyan-50 dark:from-[#0b051c] dark:to-[#180c36] border-b border-fuchsia-200/70 dark:border-purple-500/30 overflow-hidden flex items-center justify-center">
                       {hasValidImage ? (
                         <img
                           src={prize.imageUrl}
                           alt={prize.name}
-                          className="w-full h-full object-cover"
+                          className="w-full h-full object-cover pointer-events-none select-none"
                           referrerPolicy="no-referrer"
                           onError={() => setBrokenImages((prev) => ({ ...prev, [prize.id]: true }))}
                         />
@@ -2346,10 +2487,10 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                       </span>
                       <span
                         className={`absolute top-2.5 right-3 text-[11px] font-mono tabular-nums font-bold ${
-                          prize.remaining > 0 ? 'text-emerald-300' : 'text-zinc-400'
+                          trueRem > 0 ? 'text-emerald-300' : 'text-zinc-400'
                         }`}
                       >
-                        {t(`เหลือ ${prize.remaining} / ${prize.quantity}`, `Left ${prize.remaining} / ${prize.quantity}`)}
+                        {t(`เหลือ ${trueRem} / ${prize.quantity}`, `Left ${trueRem} / ${prize.quantity}`)}
                       </span>
                     </div>
 
