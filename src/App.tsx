@@ -5,7 +5,7 @@
 
 import React, { useEffect, useState, useMemo, useRef } from 'react';
 import confetti from 'canvas-confetti';
-import { Lock, Loader2 } from 'lucide-react';
+import { Lock, Loader2, FlaskConical } from 'lucide-react';
 import {
   AttendeeRegistration,
   EmployeeRoster,
@@ -707,6 +707,38 @@ export default function App() {
     setMyRegistration(null);
   };
 
+  const handleToggleSimulationMode = async (enable: boolean): Promise<void> => {
+    if (enable) {
+      const nextConfig = await FirestoreService.startSimulationMode(
+        config,
+        roster,
+        prizes,
+        registrations,
+        luckyWinners
+      );
+      setConfig(nextConfig);
+    } else {
+      const restored = await FirestoreService.stopSimulationMode(config, roster, prizes);
+      setConfig(restored.config);
+      setPrizes(restored.prizes);
+      setRegistrations(restored.registrations);
+      setLuckyWinners(restored.luckyWinners);
+      setRoster(restored.roster);
+      setLiveRosterCount(restored.roster.length);
+
+      const myId = FirestoreService.getMyRegistrationId();
+      if (!myId) {
+        setMyRegistration(null);
+        setMyWinRecord(null);
+        setIsWinnerAlertOpen(false);
+        lastShownWinSigRef.current = '';
+      } else {
+        const surviving = restored.registrations.find((r) => r.id === myId) || null;
+        setMyRegistration(surviving);
+      }
+    }
+  };
+
   // VIP EXECUTIVE TRIGGER FUNCTION (No Login Required)
   const handleTriggerFromVipPhone = async () => {
     if (!config.isVipTriggerActive || isVipDrawingRef.current) {
@@ -826,6 +858,19 @@ export default function App() {
           hasMyTicket={!!myRegistration}
           onOpenAdminLogin={() => setIsAdminLoginModalOpen(true)}
         />
+      )}
+
+      {/* Global Simulation Mode Ribbon (Visible on every active screen while Simulation Mode is ON) */}
+      {config.isSimulationMode && (
+        <div className="w-full bg-amber-500 text-slate-950 py-1.5 px-4 shadow-sm z-40 flex items-center justify-center gap-2 text-xs font-extrabold tracking-wide">
+          <FlaskConical className="w-4 h-4 shrink-0" />
+          <span className="truncate">
+            {t(
+              'โหมดจำลอง (SIMULATION MODE) — ทดสอบลงทะเบียน & จับรางวัลได้เหมือนจริง (ข้อมูลเดิมจะคืนค่าเมื่อปิดโหมด)',
+              'SIMULATION MODE ACTIVE — Dry-run rehearsal enabled (original data restores when turned off)'
+            )}
+          </span>
+        </div>
       )}
 
       {/* Floating banner when admin is previewing attendee view */}
@@ -976,6 +1021,7 @@ export default function App() {
                     onClearRegistrations={handleClearRegistrations}
                     onImportRegistrations={handleImportRegistrations}
                     onStartNewParty={handleStartNewParty}
+                    onToggleSimulationMode={handleToggleSimulationMode}
                     onLogout={handleAdminLogout}
                     onOpenVipView={() => setCurrentView('vip')}
                     onOpenMcView={() => setCurrentView('mc')}

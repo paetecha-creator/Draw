@@ -45,6 +45,8 @@ import {
   QrCode,
   Database,
   Mic,
+  FlaskConical,
+  Loader2,
 } from 'lucide-react';
 import {
   AttendeeRegistration,
@@ -57,8 +59,10 @@ import {
   downloadSampleExcelTemplate,
   exportAttendeesToExcel,
   exportLuckyDrawReportToExcel,
+  exportPrizesBackupJson,
   exportRegistrationsBackupJson,
   parseEmployeeExcel,
+  parsePrizesBackupFile,
   parseRegistrationsBackupFile,
 } from '../utils/excel';
 import { soundFX } from '../utils/audio';
@@ -89,6 +93,7 @@ interface AdminDashboardProps {
   onClearRegistrations?: () => void;
   onImportRegistrations?: (items: AttendeeRegistration[], mode: 'merge' | 'replace') => Promise<number> | void;
   onStartNewParty?: (newConfig?: Partial<PartyConfig>, options?: { clearRoster?: boolean; clearPrizes?: boolean }) => void;
+  onToggleSimulationMode?: (enable: boolean) => Promise<void> | void;
   onLogout: () => void;
   onOpenVipView?: () => void;
   onOpenMcView?: () => void;
@@ -114,6 +119,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
   onClearRegistrations,
   onImportRegistrations,
   onStartNewParty,
+  onToggleSimulationMode,
   onLogout,
   onOpenVipView,
   onOpenMcView,
@@ -197,6 +203,11 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
   const [regImportMode, setRegImportMode] = useState<'merge' | 'replace'>('merge');
   const [regImportLoading, setRegImportLoading] = useState(false);
   const [regBackupNotice, setRegBackupNotice] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
+  const prizeBackupInputRef = useRef<HTMLInputElement>(null);
+  const [prizeImportMode, setPrizeImportMode] = useState<'replace' | 'merge'>('replace');
+  const [prizeImportLoading, setPrizeImportLoading] = useState(false);
+  const [prizeBackupNotice, setPrizeBackupNotice] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
+  const [isSimulationToggling, setIsSimulationToggling] = useState(false);
   const [copyLinkNotice, setCopyLinkNotice] = useState(false);
   const [copyLiveLinkNotice, setCopyLiveLinkNotice] = useState(false);
   const [copyMcLinkNotice, setCopyMcLinkNotice] = useState(false);
@@ -418,6 +429,169 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
       });
     } finally {
       setRegImportLoading(false);
+    }
+  };
+
+  const handleBackupPrizes = () => {
+    soundFX.playClick();
+    if (prizes.length === 0) {
+      showAlertDialog({
+        variant: 'info',
+        title: t('ยังไม่มีรายการของรางวัล', 'No Prizes Configured Yet'),
+        message: t(
+          'ยังไม่มีรายการของรางวัลในระบบสำหรับสำรองข้อมูล กรุณาเพิ่มของรางวัลก่อน',
+          'There are currently no prizes configured to back up.'
+        ),
+      });
+      return;
+    }
+    exportPrizesBackupJson(prizes, config.eventName);
+    setPrizeBackupNotice({
+      type: 'success',
+      text: t(
+        `ดาวน์โหลดไฟล์สำรองของรางวัลเรียบร้อยแล้ว (${prizes.length} รายการ รวมรูปภาพตัวอย่างและจำนวนคงเหลือ)`,
+        `Prize backup downloaded (${prizes.length} prizes including sample images & quantities).`
+      ),
+    });
+    setTimeout(() => setPrizeBackupNotice(null), 5000);
+  };
+
+  const handlePrizeBackupFileChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    e.target.value = '';
+
+    setPrizeBackupNotice(null);
+    setPrizeImportLoading(true);
+    try {
+      const parsedPrizes = await parsePrizesBackupFile(file);
+      const modeLabelTh =
+        prizeImportMode === 'replace'
+          ? 'แทนที่รายการของรางวัลเดิมทั้งหมด'
+          : 'ผสาน/อัปเดตเพิ่มจากรายการของรางวัลเดิม';
+      const modeLabelEn =
+        prizeImportMode === 'replace'
+          ? 'Replace all existing prizes'
+          : 'Merge & update with existing prizes';
+
+      showConfirmDialog({
+        variant: prizeImportMode === 'replace' ? 'danger' : 'info',
+        title: t('ยืนยันการนำเข้าข้อมูลของรางวัล', 'Confirm Prize Backup Import'),
+        message: t(
+          `พบรายการของรางวัลทั้งหมด ${parsedPrizes.length} รายการ จากไฟล์ "${file.name}"\nรูปแบบการนำเข้า: ${modeLabelTh}`,
+          `Found ${parsedPrizes.length} prize items in "${file.name}".\nImport mode: ${modeLabelEn}`
+        ),
+        confirmText: t(`นำเข้า ${parsedPrizes.length} รายการ`, `Import ${parsedPrizes.length} Prizes`),
+        onConfirm: () => {
+          let nextList: Prize[];
+          if (prizeImportMode === 'replace') {
+            nextList = parsedPrizes;
+          } else {
+            const byId = new Map<string, Prize>();
+            prizes.forEach((p) => byId.set(p.id, p));
+            parsedPrizes.forEach((p) => byId.set(p.id, p));
+            nextList = Array.from(byId.values());
+          }
+          setBrokenImages({});
+          onUpdatePrizes(nextList);
+          if (nextList.length > 0 && !nextList.some((p) => p.id === selectedPrizeId)) {
+            setSelectedPrizeId(nextList[0].id);
+          }
+          soundFX.playCelebrationChime();
+          setPrizeBackupNotice({
+            type: 'success',
+            text: t(
+              `นำเข้าข้อมูลของรางวัลสำเร็จ ${parsedPrizes.length} รายการ (รวมทั้งหมดในระบบ ${nextList.length} รายการ)`,
+              `Successfully imported ${parsedPrizes.length} prizes (${nextList.length} total in system).`
+            ),
+          });
+          setTimeout(() => setPrizeBackupNotice(null), 6000);
+        },
+      });
+    } catch (err) {
+      setPrizeBackupNotice({
+        type: 'error',
+        text:
+          err instanceof Error
+            ? err.message
+            : t('ไม่สามารถอ่านไฟล์สำรองของรางวัลได้ กรุณาตรวจสอบรูปแบบไฟล์', 'Unable to read prize backup file.'),
+      });
+    } finally {
+      setPrizeImportLoading(false);
+    }
+  };
+
+  const handleRequestToggleSimulationMode = () => {
+    if (!onToggleSimulationMode || isSimulationToggling) return;
+    soundFX.playClick();
+    const enabling = !config.isSimulationMode;
+
+    if (enabling) {
+      showConfirmDialog({
+        variant: 'info',
+        title: t('เปิด "โหมดจำลอง" (Simulation Mode)?', 'Enable Simulation Mode?'),
+        message: t(
+          'ระบบจะบันทึกสถานะข้อมูลปัจจุบันทั้งหมดไว้ (รายการของรางวัล, จำนวนคงเหลือ, รายชื่อพนักงานและหมายเลขโต๊ะ, การตั้งค่าต่างๆ) แล้วเปิดให้ซ้อมลงทะเบียนเข้างานและซ้อมจับรางวัลได้เหมือนจริงทุกหน้าจอ\n\nเมื่อคุณกดปิดโหมดจำลอง ระบบจะล้างข้อมูลทดสอบทั้งหมดและคืนค่าข้อมูลที่ตั้งค่าไว้เดิมกลับมาเหมือนเดิม 100%',
+          'The system will snapshot all current setup (prizes, remaining counts, employee roster, table numbers, and settings) so you can rehearse real check-ins and Lucky Draws across all screens.\n\nWhen you turn Simulation Mode OFF, all test check-ins and draws will be cleared and your original data restored 100%.'
+        ),
+        confirmText: t('เปิดโหมดจำลองเลย', 'Enable Simulation Mode'),
+        cancelText: t('ยกเลิก', 'Cancel'),
+        onConfirm: async () => {
+          setIsSimulationToggling(true);
+          try {
+            await onToggleSimulationMode(true);
+            soundFX.playCelebrationChime();
+            setSettingsSavedNotice(
+              t(
+                'เปิด "โหมดจำลอง" แล้ว — สามารถทดสอบลงทะเบียนเข้างานและซ้อมจับรางวัลได้เหมือนจริง (ข้อมูลเดิมถูกสำรองไว้เรียบร้อย)',
+                'Simulation Mode is now ON — test check-ins and Lucky Draws safely (original setup snapshotted).'
+              )
+            );
+            setTimeout(() => setSettingsSavedNotice(null), 6000);
+          } catch (err) {
+            showAlertDialog({
+              variant: 'danger',
+              title: t('ไม่สามารถเปิดโหมดจำลองได้', 'Could Not Enable Simulation Mode'),
+              message: err instanceof Error ? err.message : t('เกิดข้อผิดพลาดในการเชื่อมต่อฐานข้อมูล', 'Database error occurred.'),
+            });
+          } finally {
+            setIsSimulationToggling(false);
+          }
+        },
+      });
+    } else {
+      showConfirmDialog({
+        variant: 'warning',
+        title: t('ปิด "โหมดจำลอง" และคืนค่าข้อมูลเดิมทั้งหมด?', 'Exit Simulation Mode & Restore Original Data?'),
+        message: t(
+          'ระบบจะลบข้อมูลทดสอบการลงทะเบียนและผลการสุ่มรางวัลทั้งหมดที่เกิดขึ้นระหว่างโหมดจำลอง และคืนค่าจำนวนของรางวัล สิทธิ์ผู้เข้างาน และการตั้งค่าทั้งหมดกลับสู่สภาพเดิมก่อนเปิดโหมดจำลองทันที',
+          'All test registrations and Lucky Draw winners created during Simulation Mode will be cleared, and prize stock, eligibility flags, and settings will be restored to their exact pre-simulation state.'
+        ),
+        confirmText: t('ปิดโหมดจำลอง & คืนค่าเดิม', 'Exit & Restore Original Data'),
+        cancelText: t('ซ้อมต่อ', 'Keep Simulating'),
+        onConfirm: async () => {
+          setIsSimulationToggling(true);
+          try {
+            await onToggleSimulationMode(false);
+            soundFX.playCelebrationChime();
+            setSettingsSavedNotice(
+              t(
+                'ปิด "โหมดจำลอง" และคืนค่าข้อมูลเดิมทั้งหมดก่อนการจำลองเรียบร้อยแล้ว พร้อมใช้งานจริง!',
+                'Simulation Mode turned OFF and all original pre-simulation data has been restored!'
+              )
+            );
+            setTimeout(() => setSettingsSavedNotice(null), 6000);
+          } catch (err) {
+            showAlertDialog({
+              variant: 'danger',
+              title: t('เกิดข้อผิดพลาดขณะคืนค่าข้อมูล', 'Error Restoring Pre-Simulation Data'),
+              message: err instanceof Error ? err.message : t('กรุณาลองกดปิดโหมดจำลองอีกครั้ง', 'Please try exiting simulation mode again.'),
+            });
+          } finally {
+            setIsSimulationToggling(false);
+          }
+        },
+      });
     }
   };
 
@@ -1182,6 +1356,34 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
             )}
           </button>
 
+          {onToggleSimulationMode && (
+            <button
+              type="button"
+              disabled={isSimulationToggling}
+              onClick={handleRequestToggleSimulationMode}
+              className={`min-h-[44px] px-3.5 py-2 rounded-xl text-xs font-extrabold flex items-center gap-2 transition active:scale-95 cursor-pointer border-2 disabled:opacity-60 ${
+                config.isSimulationMode
+                  ? 'bg-amber-400 hover:bg-amber-300 text-slate-950 border-amber-500 shadow-md shadow-amber-500/25'
+                  : 'bg-amber-50 dark:bg-amber-500/10 hover:bg-amber-100 dark:hover:bg-amber-500/20 text-amber-800 dark:text-amber-300 border-amber-300 dark:border-amber-400/40'
+              }`}
+            >
+              {isSimulationToggling ? (
+                <Loader2 className="w-4 h-4 animate-spin" />
+              ) : (
+                <FlaskConical className="w-4 h-4" />
+              )}
+              <span>
+                {isSimulationToggling
+                  ? config.isSimulationMode
+                    ? t('กำลังคืนค่าเดิม...', 'Restoring...')
+                    : t('กำลังเปิดจำลอง...', 'Starting...')
+                  : config.isSimulationMode
+                  ? t('โหมดจำลอง: เปิดอยู่', 'Simulation: ON')
+                  : t('โหมดจำลอง: ปิด', 'Simulation: OFF')}
+              </span>
+            </button>
+          )}
+
           {onSwitchToUserView && (
             <button
               type="button"
@@ -1210,6 +1412,45 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
           </button>
         </div>
       </div>
+
+      {/* ACTIVE SIMULATION MODE BANNER INSIDE ADMIN */}
+      {config.isSimulationMode && onToggleSimulationMode && (
+        <div className="mb-5 p-4 rounded-2xl bg-amber-50 dark:bg-amber-500/15 border-2 border-amber-400 dark:border-amber-400/70 shadow-md flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <div className="flex items-start sm:items-center gap-3 min-w-0">
+            <div className="w-10 h-10 rounded-xl bg-amber-400 text-slate-950 flex items-center justify-center shrink-0 shadow-sm">
+              <FlaskConical className="w-5 h-5" />
+            </div>
+            <div className="min-w-0">
+              <div className="text-xs font-black text-amber-900 dark:text-amber-300 uppercase tracking-wide">
+                {t('โหมดจำลอง (SIMULATION MODE) กำลังทำงานอยู่', 'SIMULATION MODE IS ACTIVE')}
+              </div>
+              <p className="text-xs text-amber-900/80 dark:text-amber-100/80 mt-0.5 leading-relaxed">
+                {t(
+                  'คุณสามารถซ้อมลงทะเบียนเข้างานและทดสอบสุ่มจับรางวัลทุกหน้าจอได้เหมือนจริง เมื่อกดปิดโหมดนี้ ข้อมูลทั้งหมดจะคืนค่ากลับเป็นก่อนเปิดโหมดจำลองอัตโนมัติ',
+                  'You can rehearse real check-ins and Lucky Draws across all screens. Turning Simulation Mode off will restore all original pre-simulation data automatically.'
+                )}
+              </p>
+            </div>
+          </div>
+          <button
+            type="button"
+            disabled={isSimulationToggling}
+            onClick={handleRequestToggleSimulationMode}
+            className="min-h-[42px] px-4 py-2 rounded-xl bg-slate-900 hover:bg-slate-800 dark:bg-amber-400 dark:hover:bg-amber-300 text-white dark:text-slate-950 font-extrabold text-xs flex items-center justify-center gap-2 transition active:scale-95 cursor-pointer shrink-0 disabled:opacity-60"
+          >
+            {isSimulationToggling ? (
+              <Loader2 className="w-4 h-4 animate-spin" />
+            ) : (
+              <RotateCcw className="w-4 h-4" />
+            )}
+            <span>
+              {isSimulationToggling
+                ? t('กำลังคืนค่าข้อมูลเดิม...', 'Restoring Original Data...')
+                : t('ปิดโหมดจำลอง & คืนค่าเดิม', 'Exit & Restore Data')}
+            </span>
+          </button>
+        </div>
+      )}
 
       {/* KPI METRIC CARDS — DISTINCT VIVID COLORS */}
       <div className="grid grid-cols-2 lg:grid-cols-4 gap-3 sm:gap-4 mb-5">
@@ -1272,66 +1513,69 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
         </div>
       </div>
 
-      {/* PERSISTENT REAL-TIME LUCKY DRAW ↔ VIP ↔ LIVE SYNC BAR (Always active while Admin Dashboard is open) */}
+      {/* PERSISTENT REAL-TIME LUCKY DRAW ↔ VIP ↔ LIVE SYNC BAR (Clean 2-row organized layout) */}
       <div
-        className={`mb-5 p-3.5 sm:p-4 rounded-2xl border-2 shadow-lg transition-all flex flex-col lg:flex-row lg:items-center justify-between gap-3 ${
+        className={`mb-5 p-4 rounded-2xl border-2 shadow-lg transition-all flex flex-col gap-3.5 ${
           config.isVipTriggerActive
             ? 'bg-gradient-to-r from-emerald-500/15 via-cyan-500/15 to-amber-500/15 border-emerald-400 dark:border-emerald-400/70 shadow-emerald-500/20'
             : 'bg-white/95 dark:bg-[#140a2b]/95 border-violet-300/70 dark:border-purple-500/40 shadow-purple-500/10'
         }`}
       >
-        <div className="flex items-center gap-3 min-w-0">
-          <div
-            className={`w-10 h-10 rounded-xl flex items-center justify-center shrink-0 text-white shadow-md ${
-              config.isVipTriggerActive
-                ? 'bg-gradient-to-br from-emerald-500 to-cyan-500 animate-pulse'
-                : 'bg-gradient-to-br from-fuchsia-600 to-violet-600'
-            }`}
-          >
-            <Radio className="w-5 h-5" />
-          </div>
-          <div className="min-w-0">
-            <div className="flex flex-wrap items-center gap-2">
-              <span
-                className={`inline-flex items-center gap-1.5 text-[11px] font-black tracking-wide uppercase ${
-                  config.isVipTriggerActive
-                    ? 'text-emerald-700 dark:text-emerald-300'
-                    : 'text-fuchsia-700 dark:text-cyan-300'
-                }`}
-              >
+        {/* Row 1: Sync Status & Active Prize Info + Primary VIP Unlock CTA */}
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <div className="flex items-center gap-3 min-w-0">
+            <div
+              className={`w-10 h-10 rounded-xl flex items-center justify-center shrink-0 text-white shadow-md ${
+                config.isVipTriggerActive
+                  ? 'bg-gradient-to-br from-emerald-500 to-cyan-500 animate-pulse'
+                  : 'bg-gradient-to-br from-fuchsia-600 to-violet-600'
+              }`}
+            >
+              <Radio className="w-5 h-5" />
+            </div>
+            <div className="min-w-0">
+              <div className="flex flex-wrap items-center gap-2">
                 <span
-                  className={`w-2 h-2 rounded-full ${
-                    config.isVipTriggerActive ? 'bg-emerald-500 animate-ping' : 'bg-cyan-500 animate-pulse'
+                  className={`inline-flex items-center gap-1.5 text-[11px] font-black tracking-wide uppercase ${
+                    config.isVipTriggerActive
+                      ? 'text-emerald-700 dark:text-emerald-300'
+                      : 'text-fuchsia-700 dark:text-cyan-300'
                   }`}
-                />
-                {config.isVipTriggerActive
-                  ? t('REAL-TIME SYNC: ปุ่มผู้บริหารเปิดใช้งานอยู่ & จอ LIVE พร้อมรับผล!', 'REAL-TIME SYNC: VIP BUTTON UNLOCKED & LIVE ARMED!')
-                  : t('REAL-TIME SYNC: เชื่อมต่อปุ่มผู้บริหาร ↔ จอ LIVE อัตโนมัติ', 'REAL-TIME SYNC: VIP REMOTE ↔ LIVE CONNECTED')}
-              </span>
-            </div>
-            <div className="text-xs text-slate-700 dark:text-purple-100 mt-0.5 truncate">
-              {t('รางวัลรอบนี้:', 'Active Prize:')}{' '}
-              <span className="font-extrabold text-fuchsia-700 dark:text-amber-300">
-                {currentPrize?.name || '-'}
-              </span>{' '}
-              {currentPrize && (
-                <span className="font-mono text-[11px] text-slate-500 dark:text-purple-300">
-                  ({t(`เหลือ ${getTrueRemaining(currentPrize)}/${currentPrize.quantity}`, `${getTrueRemaining(currentPrize)}/${currentPrize.quantity} left`)})
+                >
+                  <span
+                    className={`w-2 h-2 rounded-full shrink-0 ${
+                      config.isVipTriggerActive ? 'bg-emerald-500 animate-ping' : 'bg-cyan-500 animate-pulse'
+                    }`}
+                  />
+                  <span>
+                    {config.isVipTriggerActive
+                      ? t('REAL-TIME SYNC: ปุ่มผู้บริหารเปิดใช้งานอยู่ & จอ LIVE พร้อมรับผล!', 'REAL-TIME SYNC: VIP BUTTON UNLOCKED & LIVE ARMED!')
+                      : t('REAL-TIME SYNC: เชื่อมต่อปุ่มผู้บริหาร ↔ จอ LIVE อัตโนมัติ', 'REAL-TIME SYNC: VIP REMOTE ↔ LIVE CONNECTED')}
+                  </span>
                 </span>
-              )}
-              <span className="mx-1.5 text-slate-300 dark:text-purple-500">|</span>
-              <span className="font-semibold text-emerald-700 dark:text-emerald-300 font-mono">
-                {t(`พร้อมสุ่ม ${eligibleCandidates.length} คน`, `${eligibleCandidates.length} eligible`)}
-              </span>
+              </div>
+              <div className="text-xs text-slate-700 dark:text-purple-100 mt-0.5 flex flex-wrap items-center gap-x-1.5 gap-y-0.5">
+                <span>{t('รางวัลรอบนี้:', 'Active Prize:')}</span>
+                <span className="font-extrabold text-fuchsia-700 dark:text-amber-300">
+                  {currentPrize?.name || '-'}
+                </span>
+                {currentPrize && (
+                  <span className="font-mono text-[11px] text-slate-500 dark:text-purple-300 tabular-nums">
+                    ({t(`เหลือ ${getTrueRemaining(currentPrize)}/${currentPrize.quantity}`, `${getTrueRemaining(currentPrize)}/${currentPrize.quantity} left`)})
+                  </span>
+                )}
+                <span className="text-slate-300 dark:text-purple-500">|</span>
+                <span className="font-semibold text-emerald-700 dark:text-emerald-300 font-mono tabular-nums">
+                  {t(`พร้อมสุ่ม ${eligibleCandidates.length} คน`, `${eligibleCandidates.length} eligible`)}
+                </span>
+              </div>
             </div>
           </div>
-        </div>
 
-        <div className="flex flex-wrap items-center gap-2 shrink-0">
           <button
             type="button"
             onClick={handleToggleVipTrigger}
-            className={`min-h-[42px] px-4 py-2 rounded-xl font-extrabold text-xs flex items-center gap-1.5 transition active:scale-95 cursor-pointer shadow-md ${
+            className={`min-h-[42px] px-4 py-2 rounded-xl font-extrabold text-xs flex items-center justify-center gap-1.5 transition active:scale-95 cursor-pointer shadow-md whitespace-nowrap shrink-0 ${
               config.isVipTriggerActive
                 ? 'bg-gradient-to-r from-rose-500 to-orange-500 hover:from-rose-400 hover:to-orange-400 text-white'
                 : config.isRegistrationOpen
@@ -1341,22 +1585,25 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
           >
             {config.isVipTriggerActive ? (
               <>
-                <Lock className="w-3.5 h-3.5" />
+                <Lock className="w-3.5 h-3.5 shrink-0" />
                 <span>{t('ล็อกปุ่มผู้บริหาร', 'Lock VIP')}</span>
               </>
             ) : config.isRegistrationOpen ? (
               <>
-                <Lock className="w-3.5 h-3.5" />
+                <Lock className="w-3.5 h-3.5 shrink-0" />
                 <span>{t('เปิดสิทธิ์ผู้บริหารกดรอบนี้', 'Unlock VIP Round')}</span>
               </>
             ) : (
               <>
-                <Unlock className="w-3.5 h-3.5" />
+                <Unlock className="w-3.5 h-3.5 shrink-0" />
                 <span>{t('เปิดสิทธิ์ผู้บริหารกดรอบนี้', 'Unlock VIP Round')}</span>
               </>
             )}
           </button>
+        </div>
 
+        {/* Row 2: Orderly Stage Screens & Quick Copy Links */}
+        <div className="pt-3 border-t border-slate-200/80 dark:border-purple-500/25 grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-2">
           {onOpenCheckinDisplay && (
             <button
               type="button"
@@ -1364,10 +1611,10 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                 soundFX.playClick();
                 onOpenCheckinDisplay();
               }}
-              className="min-h-[42px] px-3.5 py-2 rounded-xl bg-gradient-to-r from-emerald-500 to-teal-500 hover:from-emerald-400 hover:to-teal-400 text-white font-bold text-xs flex items-center gap-1.5 shadow-md transition cursor-pointer"
+              className="min-h-[40px] px-3 py-2 rounded-xl bg-gradient-to-r from-emerald-500 to-teal-500 hover:from-emerald-400 hover:to-teal-400 text-white font-bold text-xs flex items-center justify-center gap-1.5 shadow-sm transition active:scale-95 cursor-pointer whitespace-nowrap"
             >
-              <QrCode className="w-3.5 h-3.5" />
-              <span>{t('หน้าจอรับลงทะเบียน', 'Check-in Screen')}</span>
+              <QrCode className="w-3.5 h-3.5 shrink-0" />
+              <span className="truncate">{t('หน้าจอรับลงทะเบียน', 'Check-in Screen')}</span>
             </button>
           )}
 
@@ -1378,51 +1625,30 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                 soundFX.playClick();
                 onOpenLiveView();
               }}
-              className="min-h-[42px] px-3.5 py-2 rounded-xl bg-gradient-to-r from-fuchsia-600 to-violet-600 hover:from-fuchsia-500 hover:to-violet-500 text-white font-bold text-xs flex items-center gap-1.5 shadow-md transition cursor-pointer"
+              className="min-h-[40px] px-3 py-2 rounded-xl bg-gradient-to-r from-fuchsia-600 to-violet-600 hover:from-fuchsia-500 hover:to-violet-500 text-white font-bold text-xs flex items-center justify-center gap-1.5 shadow-sm transition active:scale-95 cursor-pointer whitespace-nowrap"
             >
-              <Radio className="w-3.5 h-3.5" />
-              <span>{t('เปิดจอ LIVE', 'Open LIVE')}</span>
+              <Radio className="w-3.5 h-3.5 shrink-0" />
+              <span className="truncate">{t('เปิดจอ LIVE', 'Open LIVE')}</span>
             </button>
           )}
 
           <button
             type="button"
             onClick={handleCopyLiveLink}
-            className="min-h-[42px] px-3.5 py-2 rounded-xl bg-fuchsia-50 dark:bg-fuchsia-500/15 hover:bg-fuchsia-100 dark:hover:bg-fuchsia-500/25 text-fuchsia-800 dark:text-fuchsia-200 border border-fuchsia-300 dark:border-fuchsia-400/40 font-bold text-xs flex items-center gap-1.5 transition cursor-pointer active:scale-95"
+            className="min-h-[40px] px-3 py-2 rounded-xl bg-fuchsia-50 dark:bg-fuchsia-500/15 hover:bg-fuchsia-100 dark:hover:bg-fuchsia-500/25 text-fuchsia-800 dark:text-fuchsia-200 border border-fuchsia-300 dark:border-fuchsia-400/40 font-bold text-xs flex items-center justify-center gap-1.5 transition active:scale-95 cursor-pointer whitespace-nowrap"
             title={t('คัดลอกลิ้งก์หน้าจอ LIVE สำหรับเปิดบนจอใหญ่แบบเต็มจอ', 'Copy LIVE screen link for full-screen stage display')}
           >
             {copyLiveLinkNotice ? (
               <>
-                <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" />
-                <span className="text-emerald-700 dark:text-emerald-300">
-                  {t('คัดลอกลิ้งก์หน้าจอ Live แล้ว!', 'LIVE Link Copied!')}
+                <CheckCircle2 className="w-3.5 h-3.5 shrink-0 text-emerald-600 dark:text-emerald-400" />
+                <span className="truncate text-emerald-700 dark:text-emerald-300">
+                  {t('คัดลอกแล้ว!', 'Copied!')}
                 </span>
               </>
             ) : (
               <>
-                <Copy className="w-3.5 h-3.5" />
-                <span>{t('คัดลอกลิ้งก์หน้าจอ Live', 'Copy Live Link')}</span>
-              </>
-            )}
-          </button>
-
-          <button
-            type="button"
-            onClick={handleCopyMcLink}
-            className="min-h-[42px] px-3.5 py-2 rounded-xl bg-sky-50 dark:bg-sky-500/15 hover:bg-sky-100 dark:hover:bg-sky-500/25 text-sky-800 dark:text-sky-200 border border-sky-300 dark:border-sky-400/40 font-bold text-xs flex items-center gap-1.5 transition cursor-pointer active:scale-95"
-            title={t('คัดลอกลิ้งก์รีโมทสำหรับพิธีกรใช้งานบนมือถือ', 'Copy dedicated mobile stage remote link for MC')}
-          >
-            {copyMcLinkNotice ? (
-              <>
-                <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" />
-                <span className="text-emerald-700 dark:text-emerald-300">
-                  {t('คัดลอกลิ้งก์พิธีกรแล้ว!', 'MC Link Copied!')}
-                </span>
-              </>
-            ) : (
-              <>
-                <Mic className="w-3.5 h-3.5" />
-                <span>{t('คัดลอกลิ้งก์พิธีกร (MC)', 'Copy MC Link')}</span>
+                <Copy className="w-3.5 h-3.5 shrink-0" />
+                <span className="truncate">{t('คัดลอกลิ้งก์ LIVE', 'Copy Live Link')}</span>
               </>
             )}
           </button>
@@ -1434,21 +1660,42 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                 soundFX.playClick();
                 onOpenMcView();
               }}
-              className="min-h-[42px] px-3.5 py-2 rounded-xl bg-slate-900 dark:bg-sky-500 hover:bg-slate-800 dark:hover:bg-sky-400 text-white font-bold text-xs flex items-center gap-1.5 shadow-sm transition cursor-pointer"
+              className="min-h-[40px] px-3 py-2 rounded-xl bg-slate-900 dark:bg-sky-500 hover:bg-slate-800 dark:hover:bg-sky-400 text-white font-bold text-xs flex items-center justify-center gap-1.5 shadow-sm transition active:scale-95 cursor-pointer whitespace-nowrap"
             >
-              <Mic className="w-3.5 h-3.5" />
-              <span>{t('เปิดหน้าพิธีกร', 'MC Screen')}</span>
+              <Mic className="w-3.5 h-3.5 shrink-0" />
+              <span className="truncate">{t('เปิดหน้าพิธีกร (MC)', 'MC Screen')}</span>
             </button>
           )}
+
+          <button
+            type="button"
+            onClick={handleCopyMcLink}
+            className="min-h-[40px] px-3 py-2 rounded-xl bg-sky-50 dark:bg-sky-500/15 hover:bg-sky-100 dark:hover:bg-sky-500/25 text-sky-800 dark:text-sky-200 border border-sky-300 dark:border-sky-400/40 font-bold text-xs flex items-center justify-center gap-1.5 transition active:scale-95 cursor-pointer whitespace-nowrap"
+            title={t('คัดลอกลิ้งก์รีโมทสำหรับพิธีกรใช้งานบนมือถือ', 'Copy dedicated mobile stage remote link for MC')}
+          >
+            {copyMcLinkNotice ? (
+              <>
+                <CheckCircle2 className="w-3.5 h-3.5 shrink-0 text-emerald-600 dark:text-emerald-400" />
+                <span className="truncate text-emerald-700 dark:text-emerald-300">
+                  {t('คัดลอกแล้ว!', 'Copied!')}
+                </span>
+              </>
+            ) : (
+              <>
+                <Copy className="w-3.5 h-3.5 shrink-0" />
+                <span className="truncate">{t('คัดลอกลิ้งก์พิธีกร', 'Copy MC Link')}</span>
+              </>
+            )}
+          </button>
 
           {onOpenVipView && (
             <button
               type="button"
               onClick={onOpenVipView}
-              className="min-h-[42px] px-3.5 py-2 rounded-xl bg-amber-100 dark:bg-amber-500/15 hover:bg-amber-200 dark:hover:bg-amber-500/25 text-amber-800 dark:text-amber-200 border border-amber-300 dark:border-amber-400/40 font-bold text-xs flex items-center gap-1.5 transition cursor-pointer"
+              className="min-h-[40px] px-3 py-2 rounded-xl bg-amber-100 dark:bg-amber-500/15 hover:bg-amber-200 dark:hover:bg-amber-500/25 text-amber-800 dark:text-amber-200 border border-amber-300 dark:border-amber-400/40 font-bold text-xs flex items-center justify-center gap-1.5 transition active:scale-95 cursor-pointer whitespace-nowrap"
             >
-              <Crown className="w-3.5 h-3.5" />
-              <span>{t('หน้าปุ่ม VIP', 'VIP Screen')}</span>
+              <Crown className="w-3.5 h-3.5 shrink-0" />
+              <span className="truncate">{t('หน้าปุ่ม VIP', 'VIP Screen')}</span>
             </button>
           )}
         </div>
@@ -1947,32 +2194,124 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
       ========================================================================= */}
       {activeTab === 'prizes' && (
         <div className="space-y-6">
-          <div className="p-5 sm:p-6 rounded-3xl bg-white/95 dark:bg-[#140a2b]/95 border-2 border-pink-300/70 dark:border-pink-500/40 flex flex-col sm:flex-row sm:items-center justify-between gap-4 shadow-lg">
-            <div>
-              <h3 className="text-lg font-extrabold text-slate-900 dark:text-white flex items-center gap-2">
-                <Gift className="w-5 h-5 text-pink-600 dark:text-pink-400" />
-                <span>{t('จัดการของรางวัล & แนบรูปตัวอย่าง', 'Manage Prizes & Sample Images')}</span>
-              </h3>
-              <p className="text-xs text-slate-600 dark:text-purple-200/80 mt-0.5">
-                {t(
-                  'ปรับแต่งเพิ่มลดประเภทของรางวัล แก้ไขจำนวน และอัปโหลดรูปตัวอย่างของรางวัลได้ตามต้องการ',
-                  'Add, edit, remove prize tiers, adjust quantities, and upload preview images.'
-                )}
-              </p>
+          <div className="p-5 sm:p-6 rounded-3xl bg-white/95 dark:bg-[#140a2b]/95 border-2 border-pink-300/70 dark:border-pink-500/40 space-y-4 shadow-lg">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+              <div>
+                <h3 className="text-lg font-extrabold text-slate-900 dark:text-white flex items-center gap-2">
+                  <Gift className="w-5 h-5 text-pink-600 dark:text-pink-400" />
+                  <span>{t('จัดการของรางวัล & แนบรูปตัวอย่าง', 'Manage Prizes & Sample Images')}</span>
+                </h3>
+                <p className="text-xs text-slate-600 dark:text-purple-200/80 mt-0.5">
+                  {t(
+                    'ปรับแต่งเพิ่มลดประเภทของรางวัล แก้ไขจำนวน และอัปโหลดรูปตัวอย่างของรางวัลได้ตามต้องการ',
+                    'Add, edit, remove prize tiers, adjust quantities, and upload preview images.'
+                  )}
+                </p>
+              </div>
+
+              <button
+                type="button"
+                onClick={() => {
+                  setEditingPrize(null);
+                  setIsPrizeModalOpen(true);
+                  soundFX.playClick();
+                }}
+                className="min-h-[44px] px-4 py-2.5 rounded-xl bg-gradient-to-r from-pink-500 via-rose-500 to-amber-500 hover:from-pink-400 hover:to-amber-400 text-white font-extrabold text-xs flex items-center justify-center gap-2 shadow-lg shadow-pink-500/25 transition active:scale-95 cursor-pointer shrink-0"
+              >
+                <Plus className="w-4 h-4" />
+                <span>{t('เพิ่มของรางวัลใหม่', 'Add New Prize')}</span>
+              </button>
             </div>
 
-            <button
-              type="button"
-              onClick={() => {
-                setEditingPrize(null);
-                setIsPrizeModalOpen(true);
-                soundFX.playClick();
-              }}
-              className="min-h-[44px] px-4 py-2.5 rounded-xl bg-gradient-to-r from-pink-500 via-rose-500 to-amber-500 hover:from-pink-400 hover:to-amber-400 text-white font-extrabold text-xs flex items-center justify-center gap-2 shadow-lg shadow-pink-500/25 transition active:scale-95 cursor-pointer shrink-0"
-            >
-              <Plus className="w-4 h-4" />
-              <span>{t('เพิ่มของรางวัลใหม่', 'Add New Prize')}</span>
-            </button>
+            {/* PRIZE BACKUP & RESTORE BAR */}
+            <div className="pt-4 border-t border-pink-200/70 dark:border-pink-500/20 flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+              <div className="flex items-center gap-2 text-xs text-slate-600 dark:text-purple-200/80">
+                <Database className="w-4 h-4 text-cyan-600 dark:text-cyan-400 shrink-0" />
+                <span className="font-semibold">
+                  {t(
+                    'สำรองและกู้คืนรายการของรางวัล (รวมรูปตัวอย่าง, จำนวน และผู้สนับสนุน)',
+                    'Backup & restore prizes (preserves sample images, quantities & sponsors)'
+                  )}
+                </span>
+              </div>
+
+              <div className="flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  onClick={handleBackupPrizes}
+                  className="min-h-[40px] px-3.5 py-2 rounded-xl bg-cyan-600 hover:bg-cyan-500 text-white text-xs font-bold transition flex items-center gap-1.5 cursor-pointer active:scale-95 shadow-sm"
+                >
+                  <Download className="w-3.5 h-3.5 shrink-0" />
+                  <span>{t(`สำรองของรางวัล (${prizes.length})`, `Backup Prizes (${prizes.length})`)}</span>
+                </button>
+
+                <div className="inline-flex items-center p-1 rounded-xl bg-slate-100 dark:bg-[#0b051c] border border-slate-200 dark:border-purple-500/30">
+                  <button
+                    type="button"
+                    onClick={() => setPrizeImportMode('replace')}
+                    className={`px-2.5 py-1 rounded-lg text-[11px] font-bold transition cursor-pointer ${
+                      prizeImportMode === 'replace'
+                        ? 'bg-rose-600 text-white shadow-sm'
+                        : 'text-slate-600 dark:text-purple-300 hover:text-slate-900 dark:hover:text-white'
+                    }`}
+                  >
+                    {t('แทนที่ทั้งหมด', 'Replace All')}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setPrizeImportMode('merge')}
+                    className={`px-2.5 py-1 rounded-lg text-[11px] font-bold transition cursor-pointer ${
+                      prizeImportMode === 'merge'
+                        ? 'bg-white dark:bg-indigo-600 text-indigo-700 dark:text-white shadow-sm'
+                        : 'text-slate-600 dark:text-purple-300 hover:text-slate-900 dark:hover:text-white'
+                    }`}
+                  >
+                    {t('ผสานเพิ่ม', 'Merge')}
+                  </button>
+                </div>
+
+                <input
+                  ref={prizeBackupInputRef}
+                  type="file"
+                  accept=".json,.xlsx,.xls,.csv"
+                  onChange={handlePrizeBackupFileChange}
+                  className="hidden"
+                />
+                <button
+                  type="button"
+                  disabled={prizeImportLoading}
+                  onClick={() => {
+                    soundFX.playClick();
+                    prizeBackupInputRef.current?.click();
+                  }}
+                  className="min-h-[40px] px-3.5 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-500 disabled:opacity-60 text-white text-xs font-bold transition flex items-center gap-1.5 cursor-pointer active:scale-95 shadow-sm"
+                >
+                  <Upload className="w-3.5 h-3.5 shrink-0" />
+                  <span>
+                    {prizeImportLoading
+                      ? t('กำลังนำเข้า...', 'Importing...')
+                      : t('นำเข้า / กู้คืน (.JSON)', 'Import / Restore')}
+                  </span>
+                </button>
+              </div>
+            </div>
+
+            {prizeBackupNotice && (
+              <div
+                className={`p-3 rounded-xl text-xs font-semibold flex items-center gap-2 border ${
+                  prizeBackupNotice.type === 'success'
+                    ? 'bg-emerald-50 dark:bg-emerald-500/10 border-emerald-300 dark:border-emerald-500/30 text-emerald-700 dark:text-emerald-300'
+                    : 'bg-rose-50 dark:bg-rose-500/10 border-rose-300 dark:border-rose-500/30 text-rose-700 dark:text-rose-300'
+                }`}
+              >
+                {prizeBackupNotice.type === 'success' ? (
+                  <CheckCircle2 className="w-4 h-4 shrink-0" />
+                ) : (
+                  <AlertTriangle className="w-4 h-4 shrink-0" />
+                )}
+                <span>{prizeBackupNotice.text}</span>
+              </div>
+            )}
           </div>
 
           <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
@@ -2376,21 +2715,8 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
             </div>
           </div>
 
-          {/* FAIR CHANCE & BLOCKING CONTROLS — Hidden behind small icon in Checked-in List tab until PIN 25102612 is entered */}
-          {!isFairChanceUnlocked ? (
-            <div className="flex justify-end pt-1">
-              <button
-                type="button"
-                onClick={() => {
-                  soundFX.playClick();
-                  setIsFairChancePinModalOpen(true);
-                }}
-                className="w-9 h-9 rounded-xl bg-white/80 dark:bg-[#140a2b] hover:bg-fuchsia-50 dark:hover:bg-white/10 border border-fuchsia-200 dark:border-purple-500/30 hover:border-fuchsia-400 text-slate-400 dark:text-purple-400/60 hover:text-fuchsia-600 dark:hover:text-cyan-300 flex items-center justify-center transition cursor-pointer"
-              >
-                <ShieldAlert className="w-4 h-4" />
-              </button>
-            </div>
-          ) : (
+          {/* FAIR CHANCE & BLOCKING CONTROLS — Unlocked via discreet shield button in Settings tab (PIN 25102612) */}
+          {isFairChanceUnlocked && (
             <div className="p-5 sm:p-6 rounded-3xl bg-white/95 dark:bg-[#140a2b]/95 border-2 border-fuchsia-300/80 dark:border-fuchsia-500/40 animate-in fade-in duration-200 shadow-lg">
               <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 mb-4">
                 <div>
@@ -2707,6 +3033,81 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
               >
                 {t('ปิด', 'Close')}
               </button>
+            </div>
+          )}
+
+          {/* SIMULATION / DRY-RUN REHEARSAL MODE CARD */}
+          {onToggleSimulationMode && (
+            <div
+              className={`p-5 sm:p-6 rounded-2xl border-2 transition-all shadow-sm ${
+                config.isSimulationMode
+                  ? 'bg-amber-50 dark:bg-amber-500/15 border-amber-400 dark:border-amber-400/70'
+                  : 'bg-white dark:bg-zinc-900 border-zinc-200 dark:border-zinc-800'
+              }`}
+            >
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+                <div className="flex items-start gap-3">
+                  <div
+                    className={`w-10 h-10 rounded-xl flex items-center justify-center shrink-0 ${
+                      config.isSimulationMode
+                        ? 'bg-amber-400 text-slate-950 shadow-sm'
+                        : 'bg-amber-100 dark:bg-amber-500/15 text-amber-700 dark:text-amber-300'
+                    }`}
+                  >
+                    <FlaskConical className="w-5 h-5" />
+                  </div>
+                  <div>
+                    <div className="flex flex-wrap items-center gap-2">
+                      <h3 className="text-sm font-extrabold text-zinc-900 dark:text-zinc-100">
+                        {t('โหมดจำลอง (Simulation Mode — ซ้อมลงทะเบียน & จับรางวัล)', 'Simulation Mode (Full Dry-Run Rehearsal)')}
+                      </h3>
+                      <span
+                        className={`text-[11px] font-bold px-2 py-0.5 rounded-md ${
+                          config.isSimulationMode
+                            ? 'bg-amber-400 text-slate-950'
+                            : 'bg-zinc-100 dark:bg-zinc-800 text-zinc-600 dark:text-zinc-400'
+                        }`}
+                      >
+                        {config.isSimulationMode ? t('กำลังเปิดใช้งาน', 'ACTIVE') : t('ปิดอยู่', 'OFF')}
+                      </span>
+                    </div>
+                    <p className="text-xs text-zinc-600 dark:text-zinc-400 mt-1 leading-relaxed">
+                      {t(
+                        'หลังจากตั้งค่าของรางวัล รายชื่อพนักงาน และหมายเลขโต๊ะเรียบร้อยแล้ว สามารถเปิดโหมดนี้เพื่อซ้อมลงทะเบียนเข้างานและซ้อมจับรางวัลได้เหมือนจริงทุกหน้าจอ เมื่อกลับมาปิดโหมดนี้ ข้อมูลที่ตั้งค่าไว้ทั้งหมดจะคืนค่ากลับเหมือนเดิมก่อนเปิดโหมดจำลองทันที',
+                        'After setting up prizes, employee roster, and table numbers, turn this ON to rehearse real check-ins and Lucky Draws across every screen. Turning it OFF automatically restores all data to your exact pre-simulation state.'
+                      )}
+                    </p>
+                  </div>
+                </div>
+
+                <button
+                  type="button"
+                  disabled={isSimulationToggling}
+                  onClick={handleRequestToggleSimulationMode}
+                  className={`min-h-[44px] px-5 py-2.5 rounded-xl font-extrabold text-xs flex items-center justify-center gap-2 transition active:scale-95 cursor-pointer shrink-0 disabled:opacity-60 ${
+                    config.isSimulationMode
+                      ? 'bg-slate-900 hover:bg-slate-800 dark:bg-amber-400 dark:hover:bg-amber-300 text-white dark:text-slate-950 shadow-md'
+                      : 'bg-amber-400 hover:bg-amber-300 text-slate-950 shadow-sm'
+                  }`}
+                >
+                  {isSimulationToggling ? (
+                    <Loader2 className="w-4 h-4 animate-spin" />
+                  ) : config.isSimulationMode ? (
+                    <ToggleRight className="w-5 h-5" />
+                  ) : (
+                    <ToggleLeft className="w-5 h-5" />
+                  )}
+                  <span>
+                    {isSimulationToggling
+                      ? config.isSimulationMode
+                        ? t('กำลังคืนค่าเดิม...', 'Restoring...')
+                        : t('กำลังบันทึกสถานะ...', 'Starting...')
+                      : config.isSimulationMode
+                      ? t('ปิดโหมดจำลอง & คืนค่าเดิม', 'Turn OFF & Restore')
+                      : t('เปิดโหมดจำลอง', 'Turn ON Simulation')}
+                  </span>
+                </button>
+              </div>
             </div>
           )}
 
@@ -3395,6 +3796,28 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
               </div>
             </div>
           </div>
+
+          {/* Discreet Fair-Chance Block Unlock Button (Moved from Attendees Tab) */}
+          <div className="flex justify-end pt-1">
+            <button
+              type="button"
+              onClick={() => {
+                soundFX.playClick();
+                if (isFairChanceUnlocked) {
+                  setIsFairChanceUnlocked(false);
+                } else {
+                  setIsFairChancePinModalOpen(true);
+                }
+              }}
+              className={`w-9 h-9 rounded-xl border flex items-center justify-center transition cursor-pointer ${
+                isFairChanceUnlocked
+                  ? 'bg-fuchsia-100 dark:bg-fuchsia-500/20 border-fuchsia-400 text-fuchsia-700 dark:text-cyan-300'
+                  : 'bg-white/80 dark:bg-[#140a2b] hover:bg-fuchsia-50 dark:hover:bg-white/10 border-fuchsia-200 dark:border-purple-500/30 hover:border-fuchsia-400 text-slate-400 dark:text-purple-400/60 hover:text-fuchsia-600 dark:hover:text-cyan-300'
+              }`}
+            >
+              <ShieldAlert className="w-4 h-4" />
+            </button>
+          </div>
         </div>
       )}
 
@@ -3713,6 +4136,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
         onSuccess={() => {
           setIsFairChancePinModalOpen(false);
           setIsFairChanceUnlocked(true);
+          setActiveTab('overview');
         }}
         expectedPin="25102612"
         title={t('ปลดล็อคการคัดกรองสิทธิ์', 'Unlock Fair-Chance Filter')}

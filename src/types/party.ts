@@ -83,5 +83,26 @@ export interface PartyConfig {
   claimCountdownWinnerId?: string; // Winner record ID currently being timed
   claimCountdownPrizeId?: string; // Prize ID for the active countdown round
   hasFloorPlan?: boolean; // Whether Admin has uploaded a banquet table floor plan
+  isSimulationMode?: boolean; // Dry-run simulation mode (restores pre-simulation data when turned off)
+  simulationStartedAt?: string; // ISO timestamp when simulation mode was activated
   updatedAt?: string; // ISO timestamp updated on config/reset changes
+}
+
+export interface SimulationSnapshot {
+  startedAt: string;
+  savedConfig: {
+    isRegistrationOpen: boolean;
+    isVipTriggerActive: boolean;
+    vipActivePrizeId: string;
+    blockedGroups: string[];
+    autoBlockPreviousWinners: boolean;
+  };
+  prizeStates: Array<{
+    id: string;
+    quantity: number;
+    remaining: number;
+  }>;
+  preSimRegistrationIds: string[];
+  preSimWinnerIds: string[];
+  preSimBlockedRosterIds: string[];
 }

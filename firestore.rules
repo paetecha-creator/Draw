@@ -59,6 +59,8 @@ service cloud.firestore {
         'claimCountdownWinnerId',
         'claimCountdownPrizeId',
         'hasFloorPlan',
+        'isSimulationMode',
+        'simulationStartedAt',
         'seeded',
         'updatedAt'
       ]) &&
@@ -80,6 +82,8 @@ service cloud.firestore {
       isOptionalString(data, 'claimCountdownWinnerId', 128) &&
       isOptionalString(data, 'claimCountdownPrizeId', 128) &&
       isOptionalBool(data, 'hasFloorPlan') &&
+      isOptionalBool(data, 'isSimulationMode') &&
+      isOptionalString(data, 'simulationStartedAt', 64) &&
       isOptionalBool(data, 'seeded') &&
       isOptionalString(data, 'updatedAt', 64);
     }
@@ -232,6 +236,61 @@ service cloud.firestore {
       data.round is int && data.round >= 1 && data.round <= 10000;
     }
 
+    function isValidSimulationSnapshot(data) {
+      return data.keys().hasAll([
+        'startedAt',
+        'savedConfig',
+        'prizeStates',
+        'preSimRegistrationIds',
+        'preSimWinnerIds',
+        'preSimBlockedRosterIds'
+      ]) &&
+      data.keys().hasOnly([
+        'startedAt',
+        'savedConfig',
+        'prizeStates',
+        'preSimRegistrationIds',
+        'preSimWinnerIds',
+        'preSimBlockedRosterIds'
+      ]) &&
+      data.startedAt is string && data.startedAt.size() >= 1 && data.startedAt.size() <= 64 &&
+      data.savedConfig is map &&
+      data.savedConfig.keys().hasAll([
+        'isRegistrationOpen',
+        'isVipTriggerActive',
+        'vipActivePrizeId',
+        'blockedGroups',
+        'autoBlockPreviousWinners'
+      ]) &&
+      data.savedConfig.keys().hasOnly([
+        'isRegistrationOpen',
+        'isVipTriggerActive',
+        'vipActivePrizeId',
+        'blockedGroups',
+        'autoBlockPreviousWinners'
+      ]) &&
+      data.savedConfig.isRegistrationOpen is bool &&
+      data.savedConfig.isVipTriggerActive is bool &&
+      data.savedConfig.vipActivePrizeId is string && data.savedConfig.vipActivePrizeId.size() <= 128 &&
+      data.savedConfig.blockedGroups is list && data.savedConfig.blockedGroups.size() <= 50 &&
+      data.savedConfig.autoBlockPreviousWinners is bool &&
+      data.prizeStates is list && data.prizeStates.size() <= 1000 &&
+      (data.prizeStates.size() == 0 || (
+        data.prizeStates[0] is map &&
+        data.prizeStates[0].id is string &&
+        data.prizeStates[0].id.size() >= 1 &&
+        data.prizeStates[0].id.size() <= 128 &&
+        data.prizeStates[0].quantity is int &&
+        data.prizeStates[0].remaining is int
+      )) &&
+      data.preSimRegistrationIds is list && data.preSimRegistrationIds.size() <= 5000 &&
+      (data.preSimRegistrationIds.size() == 0 || (data.preSimRegistrationIds[0] is string && data.preSimRegistrationIds[0].size() <= 128)) &&
+      data.preSimWinnerIds is list && data.preSimWinnerIds.size() <= 5000 &&
+      (data.preSimWinnerIds.size() == 0 || (data.preSimWinnerIds[0] is string && data.preSimWinnerIds[0].size() <= 128)) &&
+      data.preSimBlockedRosterIds is list && data.preSimBlockedRosterIds.size() <= 5000 &&
+      (data.preSimBlockedRosterIds.size() == 0 || (data.preSimBlockedRosterIds[0] is string && data.preSimBlockedRosterIds[0].size() <= 128));
+    }
+
     // Health check document for boot testConnection()
     match /test/{docId} {
       allow get: if isValidId(docId);
@@ -248,6 +307,13 @@ service cloud.firestore {
       allow get: if isValidId(planId);
       allow create, update: if isValidId(planId) && isValidFloorPlan(incoming());
       allow delete: if isValidId(planId);
+    }
+
+    // Pre-simulation snapshot for dry-run rehearsal restoration
+    match /simulationSnapshots/{snapshotId} {
+      allow get: if isValidId(snapshotId);
+      allow create, update: if isValidId(snapshotId) && isValidSimulationSnapshot(incoming());
+      allow delete: if isValidId(snapshotId);
     }
 
     // Employee roster for table lookup & Excel sync

@@ -1,5 +1,5 @@
 import * as XLSX from 'xlsx';
-import { AttendeeRegistration, EmployeeRoster, LuckyDrawRecord } from '../types/party';
+import { AttendeeRegistration, EmployeeRoster, LuckyDrawRecord, Prize } from '../types/party';
 
 // Normalize header key for flexible recognition (strips BOM, zero-width spaces, non-breaking spaces, and punctuation)
 function normalizeKey(key: string): string {
@@ -719,4 +719,142 @@ export async function parseRegistrationsBackupFile(
 
   return parsedList;
 }
+
+export interface PrizesBackupPayload {
+  version: number;
+  exportedAt: string;
+  eventName?: string;
+  count: number;
+  prizes: Prize[];
+}
+
+// Download full prizes backup as JSON (preserves sample images, tiers, quantities, remaining counts, sponsors, descriptions, colors)
+export function exportPrizesBackupJson(prizes: Prize[], eventName?: string) {
+  const now = new Date();
+  const stamp = `${now.getFullYear()}${String(now.getMonth() + 1).padStart(2, '0')}${String(
+    now.getDate()
+  ).padStart(2, '0')}-${String(now.getHours()).padStart(2, '0')}${String(
+    now.getMinutes()
+  ).padStart(2, '0')}`;
+
+  const payload: PrizesBackupPayload = {
+    version: 1,
+    exportedAt: now.toISOString(),
+    eventName: eventName || '',
+    count: prizes.length,
+    prizes,
+  };
+
+  const blob = new Blob([JSON.stringify(payload, null, 2)], {
+    type: 'application/json;charset=utf-8',
+  });
+  const url = URL.createObjectURL(blob);
+  const link = document.createElement('a');
+  link.href = url;
+  link.download = `สำรองรายการของรางวัล_${stamp}.json`;
+  document.body.appendChild(link);
+  link.click();
+  document.body.removeChild(link);
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+
+function normalizePrizeItem(raw: Record<string, unknown>, index: number): Prize | null {
+  const name = cleanCellValue(raw.name ?? raw['ชื่อรางวัล'] ?? raw['ของรางวัล']);
+  if (!name) return null;
+
+  const rawId = cleanCellValue(raw.id ?? raw['รหัสรางวัล']);
+  const id = rawId || `PRIZE-${Date.now().toString(36).toUpperCase()}-${String(index + 1).padStart(2, '0')}`;
+  const tier = cleanCellValue(raw.tier ?? raw['ระดับรางวัล'] ?? raw['ประเภท']) || 'รางวัลพิเศษ';
+  const parsedQty = Math.floor(Number(raw.quantity ?? raw['จำนวนทั้งหมด'] ?? raw['จำนวน']) || 1);
+  const quantity = Math.min(10000, Math.max(1, parsedQty));
+  const rawRem = raw.remaining ?? raw['คงเหลือ'];
+  const parsedRem = rawRem !== undefined && rawRem !== '' ? Math.floor(Number(rawRem)) : quantity;
+  const remaining = Math.min(quantity, Math.max(0, Number.isFinite(parsedRem) ? parsedRem : quantity));
+  const sponsor = cleanCellValue(raw.sponsor ?? raw['ผู้สนับสนุน']);
+  const description = cleanCellValue(raw.description ?? raw['รายละเอียด']);
+  const iconName = cleanCellValue(raw.iconName);
+  const color = cleanCellValue(raw.color) || 'from-amber-400 to-yellow-500';
+  const imageUrl = cleanCellValue(raw.imageUrl ?? raw['รูปภาพ']);
+
+  return {
+    id,
+    name,
+    tier,
+    quantity,
+    remaining,
+    sponsor: sponsor || undefined,
+    description: description || undefined,
+    iconName: iconName || undefined,
+    color,
+    imageUrl: imageUrl || undefined,
+  };
+}
+
+// Parse prizes backup from JSON (full fidelity with images) or Excel/CSV
+export async function parsePrizesBackupFile(file: File): Promise<Prize[]> {
+  const lowerName = file.name.toLowerCase();
+
+  if (lowerName.endsWith('.json')) {
+    const text = await file.text();
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(text);
+    } catch {
+      throw new Error('ไฟล์ JSON ของรางวัลไม่ถูกต้อง หรือโครงสร้างเสียหาย');
+    }
+
+    const rawArray: unknown[] = Array.isArray(parsed)
+      ? parsed
+      : parsed &&
+          typeof parsed === 'object' &&
+          Array.isArray((parsed as { prizes?: unknown[] }).prizes)
+        ? (parsed as { prizes: unknown[] }).prizes
+        : [];
+
+    if (rawArray.length === 0) {
+      throw new Error('ไม่พบรายการของรางวัลในไฟล์สำรองนี้');
+    }
+
+    const items: Prize[] = [];
+    rawArray.forEach((entry, idx) => {
+      if (entry && typeof entry === 'object') {
+        const normalized = normalizePrizeItem(entry as Record<string, unknown>, idx);
+        if (normalized) items.push(normalized);
+      }
+    });
+
+    if (items.length === 0) {
+      throw new Error('ไม่พบรายการของรางวัลที่มีชื่อถูกต้องในไฟล์สำรอง');
+    }
+
+    return items;
+  }
+
+  // Fallback: Excel / CSV prize sheet
+  const buffer = await file.arrayBuffer();
+  const workbook = XLSX.read(buffer, { type: 'array' });
+  const firstSheetName = workbook.SheetNames[0];
+  if (!firstSheetName) {
+    throw new Error('ไม่พบแผ่นงาน (Sheet) ในไฟล์ Excel นี้');
+  }
+
+  const sheet = workbook.Sheets[firstSheetName];
+  const rawRows: Record<string, unknown>[] = XLSX.utils.sheet_to_json(sheet, { defval: '' });
+  if (rawRows.length === 0) {
+    throw new Error('ไฟล์ไม่มีรายการของรางวัล');
+  }
+
+  const parsedPrizes: Prize[] = [];
+  rawRows.forEach((row, idx) => {
+    const normalized = normalizePrizeItem(row, idx);
+    if (normalized) parsedPrizes.push(normalized);
+  });
+
+  if (parsedPrizes.length === 0) {
+    throw new Error('ไม่พบรายการของรางวัลที่มีชื่อรางวัลในไฟล์นี้');
+  }
+
+  return parsedPrizes;
+}
+
 

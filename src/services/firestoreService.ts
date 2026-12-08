@@ -25,6 +25,7 @@ import {
   LuckyDrawRecord,
   PartyConfig,
   Prize,
+  SimulationSnapshot,
   TableMarker,
 } from '../types/party';
 import { INITIAL_PRIZES, INITIAL_ROSTER } from '../data/mockEmployees';
@@ -38,6 +39,7 @@ import {
 const COLLECTIONS = {
   CONFIG: 'config',
   FLOOR_PLANS: 'floorPlans',
+  SIMULATION_SNAPSHOTS: 'simulationSnapshots',
   ROSTER: 'roster',
   PRIZES: 'prizes',
   REGISTRATIONS: 'registrations',
@@ -46,6 +48,7 @@ const COLLECTIONS = {
 
 const CONFIG_DOC_ID = 'main';
 const FLOOR_PLAN_DOC_ID = 'main';
+const SIMULATION_SNAPSHOT_DOC_ID = 'main';
 const ACTIVE_REG_LOCAL_KEY = 'party_my_registration_id_v1';
 const ACTIVE_REG_DOC_LOCAL_KEY = 'party_my_registration_doc_v1';
 
@@ -56,6 +59,8 @@ const CACHE_KEYS = {
   PRIZES: 'party_fs_cache_prizes_v1',
   REGISTRATIONS: 'party_fs_cache_regs_v1',
   LUCKY_WINNERS: 'party_fs_cache_winners_v1',
+  SIMULATION_SNAPSHOT: 'party_sim_snapshot_v1',
+  SIMULATION_PRIZES_BACKUP: 'party_sim_prizes_backup_v1',
 } as const;
 
 export const DEFAULT_PARTY_CONFIG: PartyConfig = {
@@ -76,6 +81,8 @@ export const DEFAULT_PARTY_CONFIG: PartyConfig = {
   claimCountdownWinnerId: '',
   claimCountdownPrizeId: '',
   hasFloorPlan: false,
+  isSimulationMode: false,
+  simulationStartedAt: '',
 };
 
 function readCache<T>(key: string): T | null {
@@ -162,6 +169,8 @@ function sanitizeConfigPayload(config: PartyConfig, seeded = true): Record<strin
     claimCountdownWinnerId: clip(config.claimCountdownWinnerId, 128),
     claimCountdownPrizeId: clip(config.claimCountdownPrizeId, 128),
     hasFloorPlan: Boolean(config.hasFloorPlan),
+    isSimulationMode: Boolean(config.isSimulationMode),
+    simulationStartedAt: clip(config.simulationStartedAt, 64),
     seeded,
     updatedAt: new Date().toISOString(),
   };
@@ -1680,5 +1689,342 @@ export const FirestoreService = {
       }
       console.warn('startNewParty warning:', error);
     }
+  },
+
+  async startSimulationMode(
+    currentConfig: PartyConfig,
+    currentRoster: EmployeeRoster[],
+    currentPrizes: Prize[],
+    currentRegistrations: AttendeeRegistration[],
+    currentWinners: LuckyDrawRecord[]
+  ): Promise<PartyConfig> {
+    const startedAt = new Date().toISOString();
+
+    const fetchServerOrFallback = async <T,>(
+      colName: string,
+      fallback: T[],
+      getId: (item: T) => string
+    ): Promise<Array<{ id: string; data: T }>> => {
+      try {
+        const snap = await getDocsFromServer(collection(db, colName));
+        return snap.docs.map((d) => ({ id: d.id, data: d.data() as T }));
+      } catch (err) {
+        if (isOfflineOrNetworkError(err)) {
+          return fallback.map((item) => ({ id: getId(item), data: item }));
+        }
+        return fallback.map((item) => ({ id: getId(item), data: item }));
+      }
+    };
+
+    const [liveRegs, liveWinners, livePrizes, liveRoster] = await Promise.all([
+      fetchServerOrFallback<AttendeeRegistration>(
+        COLLECTIONS.REGISTRATIONS,
+        currentRegistrations,
+        (r) => toSafeDocId('REG_', r.employeeId.toUpperCase())
+      ),
+      fetchServerOrFallback<LuckyDrawRecord>(
+        COLLECTIONS.LUCKY_WINNERS,
+        currentWinners,
+        (w) => toWinnerDocId(w.employeeId)
+      ),
+      fetchServerOrFallback<Prize & { sortOrder?: number }>(
+        COLLECTIONS.PRIZES,
+        currentPrizes,
+        (p) => toSafeDocId('', p.id)
+      ),
+      fetchServerOrFallback<EmployeeRoster>(
+        COLLECTIONS.ROSTER,
+        currentRoster,
+        (emp) => toSafeDocId('', emp.id)
+      ),
+    ]);
+
+    const sortedPrizes = livePrizes
+      .map((entry) => ({ ...entry.data, id: entry.id }))
+      .sort((a, b) => (a.sortOrder ?? 0) - (b.sortOrder ?? 0) || a.id.localeCompare(b.id));
+
+    const snapshot: SimulationSnapshot = {
+      startedAt,
+      savedConfig: {
+        isRegistrationOpen: Boolean(currentConfig.isRegistrationOpen),
+        isVipTriggerActive: Boolean(currentConfig.isVipTriggerActive),
+        vipActivePrizeId: clip(currentConfig.vipActivePrizeId, 128),
+        blockedGroups: Array.isArray(currentConfig.blockedGroups)
+          ? currentConfig.blockedGroups.map((g) => clip(g, 100)).filter(Boolean).slice(0, 50)
+          : [],
+        autoBlockPreviousWinners: Boolean(currentConfig.autoBlockPreviousWinners),
+      },
+      prizeStates: sortedPrizes.slice(0, 1000).map((p) => {
+        const qty = Math.min(10000, Math.max(1, Math.floor(Number(p.quantity) || 1)));
+        const rem = Math.min(qty, Math.max(0, Math.floor(Number(p.remaining ?? qty))));
+        return {
+          id: clip(p.id, 128),
+          quantity: qty,
+          remaining: rem,
+        };
+      }),
+      preSimRegistrationIds: liveRegs.map((d) => clip(d.id, 128)).slice(0, 5000),
+      preSimWinnerIds: liveWinners.map((d) => clip(d.id, 128)).slice(0, 5000),
+      preSimBlockedRosterIds: liveRoster
+        .filter((d) => Boolean(d.data.isBlockedFromDraw))
+        .map((d) => clip(d.id, 128))
+        .slice(0, 5000),
+    };
+
+    // Save local backup (including full prize data with images in case a prize is edited/deleted during rehearsal)
+    writeCache(CACHE_KEYS.SIMULATION_SNAPSHOT, snapshot);
+    writeCache(CACHE_KEYS.SIMULATION_PRIZES_BACKUP, sortedPrizes);
+
+    const snapshotPath = `${COLLECTIONS.SIMULATION_SNAPSHOTS}/${SIMULATION_SNAPSHOT_DOC_ID}`;
+    try {
+      await setDoc(doc(db, COLLECTIONS.SIMULATION_SNAPSHOTS, SIMULATION_SNAPSHOT_DOC_ID), snapshot);
+    } catch (error) {
+      if (isPermissionError(error)) {
+        handleFirestoreError(error, OperationType.WRITE, snapshotPath);
+      }
+      if (!isOfflineOrNetworkError(error)) {
+        console.warn('Save simulation snapshot warning:', error);
+      }
+    }
+
+    const nextConfig: PartyConfig = {
+      ...currentConfig,
+      isSimulationMode: true,
+      simulationStartedAt: startedAt,
+      isRegistrationOpen: true,
+      isVipTriggerActive: false,
+      claimCountdownEndAt: '',
+      claimCountdownWinnerId: '',
+      claimCountdownPrizeId: '',
+    };
+
+    await this.setConfig(nextConfig);
+    return nextConfig;
+  },
+
+  async stopSimulationMode(
+    currentConfig: PartyConfig,
+    currentRoster: EmployeeRoster[],
+    currentPrizes: Prize[]
+  ): Promise<{
+    config: PartyConfig;
+    prizes: Prize[];
+    registrations: AttendeeRegistration[];
+    luckyWinners: LuckyDrawRecord[];
+    roster: EmployeeRoster[];
+  }> {
+    const snapshotRef = doc(db, COLLECTIONS.SIMULATION_SNAPSHOTS, SIMULATION_SNAPSHOT_DOC_ID);
+    let snapshot: SimulationSnapshot | null = null;
+
+    try {
+      const snap = await getDocFromServer(snapshotRef);
+      if (snap.exists()) {
+        snapshot = snap.data() as SimulationSnapshot;
+      }
+    } catch {
+      try {
+        const cachedSnap = await getDoc(snapshotRef);
+        if (cachedSnap.exists()) {
+          snapshot = cachedSnap.data() as SimulationSnapshot;
+        }
+      } catch {
+        // fallback to localStorage below
+      }
+    }
+
+    if (!snapshot) {
+      snapshot = readCache<SimulationSnapshot>(CACHE_KEYS.SIMULATION_SNAPSHOT);
+    }
+
+    const localFullPrizesBackup = readCache<Prize[]>(CACHE_KEYS.SIMULATION_PRIZES_BACKUP);
+
+    const preSimRegSet = new Set(snapshot?.preSimRegistrationIds || []);
+    const preSimWinnerSet = new Set(snapshot?.preSimWinnerIds || []);
+    const preSimBlockedRosterSet = new Set(snapshot?.preSimBlockedRosterIds || []);
+    const prizeStateMap = new Map<string, { quantity: number; remaining: number }>();
+    (snapshot?.prizeStates || []).forEach((ps) => {
+      prizeStateMap.set(ps.id, { quantity: ps.quantity, remaining: ps.remaining });
+    });
+
+    const getCollectionServerOrCache = async (colName: string) => {
+      try {
+        return await getDocsFromServer(collection(db, colName));
+      } catch {
+        return await getDocs(collection(db, colName));
+      }
+    };
+
+    const [regSnap, winSnap, prizeSnap, rosterSnap] = await Promise.all([
+      getCollectionServerOrCache(COLLECTIONS.REGISTRATIONS),
+      getCollectionServerOrCache(COLLECTIONS.LUCKY_WINNERS),
+      getCollectionServerOrCache(COLLECTIONS.PRIZES),
+      getCollectionServerOrCache(COLLECTIONS.ROSTER),
+    ]);
+
+    const ops: Array<(batch: WriteBatch) => void> = [];
+
+    // 1. Remove test registrations added during simulation; restore block flags on pre-sim registrations
+    const restoredRegistrations: AttendeeRegistration[] = [];
+    regSnap.docs.forEach((d) => {
+      if (!preSimRegSet.has(d.id)) {
+        ops.push((batch) => batch.delete(d.ref));
+      } else {
+        const reg = d.data() as AttendeeRegistration;
+        const empDocId = toSafeDocId('', reg.employeeId.trim().toUpperCase());
+        const shouldBeBlocked = preSimBlockedRosterSet.has(empDocId);
+        if (Boolean(reg.isBlockedFromDraw) !== shouldBeBlocked) {
+          const updatedReg = { ...reg, isBlockedFromDraw: shouldBeBlocked };
+          ops.push((batch) => batch.set(d.ref, sanitizeRegistrationPayload(updatedReg, d.id)));
+          restoredRegistrations.push(updatedReg);
+        } else {
+          restoredRegistrations.push(reg);
+        }
+      }
+    });
+    restoredRegistrations.sort((a, b) => b.registeredAt.localeCompare(a.registeredAt));
+
+    // 2. Remove test lucky winners drawn during simulation
+    const restoredWinners: LuckyDrawRecord[] = [];
+    winSnap.docs.forEach((d) => {
+      if (!preSimWinnerSet.has(d.id)) {
+        ops.push((batch) => batch.delete(d.ref));
+      } else {
+        restoredWinners.push(d.data() as LuckyDrawRecord);
+      }
+    });
+    restoredWinners.sort((a, b) => b.round - a.round || b.wonAt.localeCompare(a.wonAt));
+
+    // 3. Restore prizes (full local backup if available, otherwise exact pre-sim remaining/quantity from Firestore snapshot)
+    let restoredPrizes: Prize[] = [];
+    if (Array.isArray(localFullPrizesBackup) && localFullPrizesBackup.length > 0) {
+      const backupIds = new Set<string>();
+      localFullPrizesBackup.forEach((p, idx) => {
+        const docId = toSafeDocId('', p.id);
+        backupIds.add(docId);
+        const restored = { ...p, id: docId };
+        restoredPrizes.push(restored);
+        ops.push((batch) =>
+          batch.set(doc(db, COLLECTIONS.PRIZES, docId), sanitizePrizePayload(restored, idx))
+        );
+      });
+      prizeSnap.docs.forEach((d) => {
+        if (!backupIds.has(d.id)) {
+          ops.push((batch) => batch.delete(d.ref));
+        }
+      });
+    } else if (prizeStateMap.size > 0) {
+      const liveList = prizeSnap.docs
+        .map((d) => ({ ref: d.ref, id: d.id, data: d.data() as Prize & { sortOrder?: number } }))
+        .sort((a, b) => (a.data.sortOrder ?? 0) - (b.data.sortOrder ?? 0) || a.id.localeCompare(b.id));
+
+      liveList.forEach((entry, idx) => {
+        const savedState = prizeStateMap.get(entry.id);
+        if (savedState) {
+          const restored: Prize = {
+            ...entry.data,
+            id: entry.id,
+            quantity: savedState.quantity,
+            remaining: savedState.remaining,
+          };
+          restoredPrizes.push(restored);
+          ops.push((batch) =>
+            batch.set(entry.ref, sanitizePrizePayload(restored, entry.data.sortOrder ?? idx))
+          );
+        } else {
+          // Prize created during simulation — remove it
+          ops.push((batch) => batch.delete(entry.ref));
+        }
+      });
+    } else {
+      // Fallback if snapshot doc was missing: reset remaining to quantity
+      restoredPrizes = currentPrizes.map((p) => ({ ...p, remaining: p.quantity }));
+      restoredPrizes.forEach((p, idx) => {
+        const docId = toSafeDocId('', p.id);
+        ops.push((batch) =>
+          batch.set(doc(db, COLLECTIONS.PRIZES, docId), sanitizePrizePayload({ ...p, id: docId }, idx))
+        );
+      });
+    }
+
+    // 4. Restore roster isBlockedFromDraw flags (never deletes employee roster!)
+    const restoredRoster: EmployeeRoster[] = [];
+    if (rosterSnap.docs.length > 0) {
+      rosterSnap.docs.forEach((d) => {
+        const emp = d.data() as EmployeeRoster;
+        const shouldBeBlocked = preSimBlockedRosterSet.has(d.id);
+        if (Boolean(emp.isBlockedFromDraw) !== shouldBeBlocked) {
+          const updatedEmp = { ...emp, isBlockedFromDraw: shouldBeBlocked };
+          ops.push((batch) => batch.set(d.ref, sanitizeRosterPayload(updatedEmp)));
+          restoredRoster.push(updatedEmp);
+        } else {
+          restoredRoster.push(emp);
+        }
+      });
+      restoredRoster.sort((a, b) => a.id.localeCompare(b.id));
+    } else {
+      restoredRoster.push(...currentRoster);
+    }
+
+    // Commit all restoration batches in 150-op chunks
+    try {
+      await commitChunked(ops, 150);
+    } catch (error) {
+      if (isPermissionError(error)) {
+        handleFirestoreError(error, OperationType.WRITE, COLLECTIONS.SIMULATION_SNAPSHOTS);
+      }
+      if (!isOfflineOrNetworkError(error)) {
+        console.warn('stopSimulationMode commit warning:', error);
+      }
+    }
+
+    // Remove snapshot doc & clear local simulation caches
+    try {
+      await deleteDoc(snapshotRef);
+    } catch {
+      // ignore if already removed or offline
+    }
+    try {
+      localStorage.removeItem(CACHE_KEYS.SIMULATION_SNAPSHOT);
+      localStorage.removeItem(CACHE_KEYS.SIMULATION_PRIZES_BACKUP);
+    } catch {
+      // ignore
+    }
+
+    // Clear this device's pass if it was created during simulation
+    const myLocalRegId = this.getMyRegistrationId();
+    if (myLocalRegId && !preSimRegSet.has(myLocalRegId)) {
+      this.clearMyRegistrationId();
+    }
+
+    const restoredConfig: PartyConfig = {
+      ...currentConfig,
+      isRegistrationOpen: snapshot?.savedConfig?.isRegistrationOpen ?? true,
+      isVipTriggerActive: false,
+      vipActivePrizeId:
+        snapshot?.savedConfig?.vipActivePrizeId || restoredPrizes[0]?.id || currentConfig.vipActivePrizeId || '',
+      blockedGroups: snapshot?.savedConfig?.blockedGroups ?? currentConfig.blockedGroups,
+      autoBlockPreviousWinners:
+        snapshot?.savedConfig?.autoBlockPreviousWinners ?? currentConfig.autoBlockPreviousWinners,
+      claimCountdownEndAt: '',
+      claimCountdownWinnerId: '',
+      claimCountdownPrizeId: '',
+      isSimulationMode: false,
+      simulationStartedAt: '',
+    };
+
+    writeCache(CACHE_KEYS.REGISTRATIONS, restoredRegistrations);
+    writeCache(CACHE_KEYS.LUCKY_WINNERS, restoredWinners);
+    writeCache(CACHE_KEYS.PRIZES, restoredPrizes);
+    writeCache(CACHE_KEYS.ROSTER, restoredRoster);
+    await this.setConfig(restoredConfig);
+    emitLocalSync('all');
+
+    return {
+      config: restoredConfig,
+      prizes: restoredPrizes,
+      registrations: restoredRegistrations,
+      luckyWinners: restoredWinners,
+      roster: restoredRoster,
+    };
   },
 };

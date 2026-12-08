@@ -17,6 +17,7 @@ import {
   ArrowLeft,
   Users,
   Trophy,
+  FlaskConical,
 } from 'lucide-react';
 import {
   AttendeeRegistration,
@@ -387,6 +388,15 @@ export const McControlScreen: React.FC<McControlScreenProps> = ({
           </div>
         </div>
       </header>
+
+      {config.isSimulationMode && (
+        <div className="w-full bg-amber-500 text-slate-950 py-1.5 px-4 flex items-center justify-center gap-2 text-xs font-extrabold">
+          <FlaskConical className="w-3.5 h-3.5 shrink-0" />
+          <span className="truncate">
+            {t('โหมดจำลอง (SIMULATION MODE) — กำลังซ้อมระบบจับรางวัล', 'SIMULATION MODE — Dry-run rehearsal active')}
+          </span>
+        </div>
+      )}
 
       {/* Main Content Area: Clean Single Column on Mobile, Balanced 2-Column Control Deck on Tablet/Desktop */}
       <div className="flex-1 w-full max-w-5xl mx-auto px-4 py-4 sm:py-6 pb-10">
